@@ -27,7 +27,7 @@ const api = await startFakeApi((body) => {
   return { text: 'Halo! Ada yang bisa saya bantu?' };
 });
 
-const args = process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : [];
+const args = process.platform === 'linux' && process.env.CI ? ['--no-sandbox', '--disable-gpu'] : [];
 const executablePath = process.env.SEALION_EXECUTABLE;
 const launch = () => electron.launch({
   ...(executablePath ? { executablePath, args } : { args: ['.', ...args] }),
@@ -47,7 +47,9 @@ page.setDefaultTimeout(15_000);
 const errors = [];
 const watch = () => page.on('console', (m) => m.type() === 'error' && errors.push(m.text())).on('pageerror', (e) => errors.push(String(e)));
 watch();
-const shot = (name) => page.screenshot({ path: path.join(shots, `${name}.png`) });
+// Pictures are for people to look at. A machine that cannot take them can still run every check.
+const shot = (name, target = page) =>
+  target.screenshot({ path: path.join(shots, `${name}.png`), timeout: 5_000 }).catch((error) => console.log(`no picture of ${name}: ${error.message.split('\n')[0]}`));
 const box = () => page.getByRole('textbox', { name: 'Message' });
 
 let failed = false;
@@ -172,7 +174,7 @@ try {
     await phone.getByRole('textbox', { name: 'Message' }).fill('Halo dari telefon');
     await phone.getByRole('button', { name: 'Send' }).click();
     await phone.getByText('Ada yang bisa saya bantu?').waitFor();
-    await phone.screenshot({ path: path.join(shots, '8-phone.png') });
+    await shot('8-phone', phone);
     await phone.getByRole('button', { name: 'Open menu' }).click();
     await phone.getByRole('button', { name: 'Make a page', exact: true }).click();
     await phone.getByRole('button', { name: 'Preview' }).click();
@@ -250,7 +252,7 @@ try {
     const report = `${error.message}\n--- on screen ---\n${visible.slice(0, 1500)}`;
     console.log(`::error title=End-to-end: ${current}::${report.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
   }
-  await shot('failure').catch(() => {});
+  await shot('failure');
 } finally {
   await app.close().catch(() => {});
   api.close();
