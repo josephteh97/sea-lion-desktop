@@ -1,0 +1,110 @@
+# SEA-LION Desktop
+
+A desktop app for Windows and Linux, and a terminal client, to chat and build software with **Qwen-SEA-LION-v5-397B-A17B**, through the [SEA-LION API](https://docs.sea-lion.ai/guides/inferencing/api).
+
+This is an independent project. It is not made or endorsed by AI Singapore, Anthropic or OpenAI.
+
+![The coding agent asking to approve an edit](docs/code.png)
+
+## What it does
+
+**Chat.** Streaming answers with visible reasoning, image and text attachments, Markdown and code highlighting, live previews of HTML and SVG, and searchable local history.
+
+**Code.** Open a folder and the agent reads, searches, edits and runs commands in it.
+- Four permission modes: Ask first, Accept edits, Plan, Full access
+- A diff for every edit, a list of all changes, and rewind to before any message
+- `@file` mentions, slash commands, project instructions in `SEALION.md` (or `AGENTS.md`, `CLAUDE.md`)
+- Commands run in a sandbox
+- Task lists, background commands, a read-only research helper, web search and fetching
+- MCP servers, hooks, skills and plugins
+- Automatic summaries when the context window fills up
+
+**Terminal.** Tabs running your own shells, with one click to add output to your message.
+
+**Everywhere else.** Dictation and reading aloud, encrypted sync between devices, and a browser and phone interface served from your own machine.
+
+## Get started
+
+1. Create a free trial key in the [SEA-LION Playground](https://playground.sea-lion.ai/).
+2. Install the app from your repository's Releases page, or run it from source as below.
+3. Open Settings, paste the key and choose **Save and test**.
+
+The app looks for the 397B model in the list your key can use, because its published name varies (`-IT`, `-Plus`, `-Plus-NVFP4`). If your key does not include it, the app says so and lets you pick another model. Any OpenAI-compatible endpoint works too, including a local vLLM server.
+
+## Terminal client
+
+For Linux machines without a desktop. It also runs on Windows. Needs Node.js 22.20 or newer; install `bubblewrap` for the sandbox.
+
+```sh
+npm install -g ./sea-lion-cli-0.1.0.tgz
+sealion login
+cd my-project && sealion
+```
+
+The package is on the Releases page, or build it with `npm run package:cli`.
+
+| Command | Purpose |
+|---|---|
+| `sealion` | Work on the project in this folder. `/help` lists commands |
+| `sealion -c` | Continue the latest session here |
+| `sealion -p "fix the failing test" --mode edits` | Run one prompt, for scripts. Anything needing approval is refused |
+| `sealion serve` | Serve the full interface to a browser |
+
+## Optional features
+
+All are off until you set them up in Settings.
+
+| Feature | What it needs |
+|---|---|
+| Web search | A Tavily or Brave Search key, or your own SearXNG server |
+| Dictation | An OpenAI-compatible transcription service, such as a Whisper server you run. SEA-LION has none |
+| Sync | A folder shared between your devices by OneDrive, Dropbox, Syncthing or similar, and a passphrase |
+| Phone and browser access | Turn on Remote access, or run `sealion serve`. On the phone, add the page to the home screen |
+| Plugins | The address of a git repository, or a folder. Many Claude Code plugins work |
+| Hooks | Commands in Settings, or in a project's `.sealion/hooks.json`, which runs only after you trust it |
+
+Remote access speaks plain HTTP. From outside your computer, reach it through a VPN such as Tailscale, an SSH tunnel or an HTTPS proxy.
+
+## Run from source
+
+Needs Node.js 22.20 or newer and Git.
+
+```sh
+npm install
+npm run dev
+```
+
+| Command | Purpose |
+|---|---|
+| `npm test` | Unit tests |
+| `npm run test:e2e` | Builds the app and drives it against a fake API |
+| `npm run test:cli` | Installs and tests the packaged terminal client |
+| `npm run typecheck` | Type checking |
+| `npm run spec` | Validates the OpenSpec documents |
+| `npm run package:win` | Windows installer and portable app, in `release/` |
+| `npm run package:cli` | Terminal client, in `release/` |
+| `npm run package:linux` | AppImage and deb, in `release/`. Run it on Linux |
+
+Pushing a tag such as `v0.1.0` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
+
+## Safety and privacy
+
+- Your prompts, attachments and whatever the agent reads are sent to the endpoint you configure. Everything else stays on your computer.
+- The API key is encrypted by the operating system. On Linux without a keyring it is kept in memory only.
+- The agent's commands run in a sandbox that lets them change only the project folder. On Linux it also hides common credential files and can block the network. **On Windows, commands can still read your files and use the network.**
+- If the sandbox is unavailable, you are asked before every command, even in Full access.
+- Rewind restores files changed by the agent's edit tools. It cannot undo the effects of commands.
+
+See [SECURITY.md](SECURITY.md) for details.
+
+## How it is planned
+
+The project uses [OpenSpec](https://github.com/Fission-AI/OpenSpec). The proposal, design, requirements and task list are in [openspec/changes](openspec/changes).
+
+## Not included
+
+This project runs no servers, so there is no hosted cloud: sessions run on your computer or your own server. There are no App Store or Play Store apps, image generation or curated plugin marketplace.
+
+## License
+
+[MIT](LICENSE)

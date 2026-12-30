@@ -1,0 +1,12 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Every feature must work on Windows and Linux (x64). Never assume a POSIX shell or forward-slash paths.
+  The renderer is untrusted: file, process, network and secret access live in the main process behind typed IPC.
+  Never log, persist in plain text, or send to the renderer an API key.
+  The SEA-LION API model list changes over time; GET /v1/models is the source of truth for model IDs.
+
+rules:
+  tasks:
+    - Every task that touches the agent, permissions or model client needs a unit test

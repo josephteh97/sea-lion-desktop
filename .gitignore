@@ -1,0 +1,13 @@
+.tools/
+node_modules/
+out/
+dist/
+release/
+coverage/
+test-results/
+*.log
+.env
+.env.*
+!.env.example
+build/bin/
+.claude/

@@ -1,0 +1,352 @@
+import readline from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
+import type { AppEvent, Approval, AssistantMessage, Mode, Session, ToolRun } from '../shared/types.ts';
+import { commandDir, listCommands } from '../main/agent/project.ts';
+import type { Core } from '../main/core.ts';
+
+/** Removes anything that could move the cursor, change the title or otherwise control the terminal. */
+export function plain(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
+}
+
+const MODES: Mode[] = ['ask', 'edits', 'plan', 'full'];
+const HELP = `Commands
+  /mode [ask|edits|plan|full]  show or change what needs approval
+  /plan        plan without changing anything
+  /diff        show the files changed in this session
+  /rewind      undo the last message and the file edits after it
+  /compact     summarise earlier messages to free up space
+  /clear       start a new session
+  /resume      list and reopen earlier sessions in this folder
+  /model       show or change the model
+  /init        write SEALION.md for this project
+  /exit        leave
+Mention files with @path. End a line with \\ to continue on the next. Ctrl+C stops the agent.`;
+
+export interface Terminal {
+  input: Readable;
+  output: Writable;
+  color: boolean;
+  /** Whether the input is a real terminal with line editing. */
+  tty: boolean;
+}
+
+/** The interactive terminal client. */
+export class Client {
+  private session: Session;
+  private shown = new Map<string, { text: number; reasoning: number; tools: Set<string> }>();
+  private lines: string[] = [];
+  private waiting?: { resolve(line: string | null): void };
+  private closed = false;
+  private atLineStart = true;
+  private idle?: () => void;
+  private reader?: readline.Interface;
+
+  constructor(private readonly core: Core, private readonly terminal: Terminal, private readonly root: string, session?: Session, mode: Mode = 'ask') {
+    this.session = session ?? this.fresh(mode);
+  }
+
+  private fresh(mode: Mode): Session {
+    const session = this.core.store.create('code', this.root);
+    session.mode = mode;
+    return session;
+  }
+
+  // ---- Output ----
+
+  private style = (code: number, text: string) => (this.terminal.color ? `\x1b[${code}m${text}\x1b[0m` : text);
+  private dim = (text: string) => this.style(2, text);
+
+  private write(text: string): void {
+    if (!text) return;
+    this.terminal.output.write(text);
+    this.atLineStart = text.endsWith('\n');
+  }
+  private line(text = ''): void {
+    this.write(`${this.atLineStart ? '' : '\n'}${text}\n`);
+  }
+
+  private diff(text: string): void {
+    let inHunk = false;
+    for (const line of plain(text).split('\n')) {
+      if (line.startsWith('@@')) inHunk = true;
+      else if (!inHunk) continue;
+      this.line(line.startsWith('+') ? this.style(32, line) : line.startsWith('-') ? this.style(31, line) : this.dim(line));
+    }
+  }
+
+  onEvent = (event: AppEvent): void => {
+    if (!('sessionId' in event) && event.type !== 'approval') return;
+    if (event.type === 'approval') {
+      if (event.approval.sessionId === this.session.id) void this.approve(event.approval);
+    } else if (event.sessionId !== this.session.id) return;
+    else if (event.type === 'message' && event.message.role === 'assistant') this.show(event.message);
+    else if (event.type === 'state') {
+      if (event.detail) this.line(this.dim(event.detail));
+      if (event.state === 'idle') this.idle?.();
+    }
+  };
+
+  private show(message: AssistantMessage): void {
+    let seen = this.shown.get(message.id);
+    if (!seen) this.shown.set(message.id, (seen = { text: 0, reasoning: 0, tools: new Set() }));
+    const reasoning = message.reasoning ?? '';
+    if (reasoning.length > seen.reasoning) {
+      this.write(this.dim(plain(reasoning.slice(seen.reasoning))));
+      seen.reasoning = reasoning.length;
+    }
+    if (message.text.length > seen.text) {
+      if (!seen.text && seen.reasoning) this.line('\n');
+      this.write(plain(message.text.slice(seen.text)));
+      seen.text = message.text.length;
+    }
+    for (const tool of message.tools ?? []) this.showTool(tool, seen.tools);
+    for (const extra of [message.note, message.error]) {
+      if (!extra || seen.tools.has(extra)) continue;
+      seen.tools.add(extra);
+      this.line(extra === message.error ? this.style(31, plain(extra)) : this.dim(plain(extra)));
+    }
+  }
+
+  private showTool(tool: ToolRun, seen: Set<string>): void {
+    if (['pending', 'approval'].includes(tool.status)) return;
+    if (!seen.has(tool.id)) {
+      seen.add(tool.id);
+      this.line(`${this.style(36, '●')} ${tool.name} ${this.dim(plain(summary(tool)))}`);
+    }
+    const end = `${tool.id}:end`;
+    if (tool.status === 'running' || seen.has(end)) return;
+    seen.add(end);
+    if (tool.diff && tool.status === 'done') return this.diff(tool.diff);
+    const output = plain(tool.output ?? '').trimEnd().split('\n');
+    const limit = tool.name === 'Shell' ? 15 : tool.status === 'done' ? 1 : 5;
+    for (const line of output.slice(0, limit)) this.line(this.dim(`  ${line.slice(0, 200)}`));
+    if (output.length > limit) this.line(this.dim(`  … ${output.length - limit} more lines`));
+  }
+
+  // ---- Input ----
+
+  /** Asks for a line. Null means the input has ended or the question was interrupted. */
+  private ask(prompt: string): Promise<string | null> {
+    const queued = this.lines.shift();
+    if (queued !== undefined) return Promise.resolve(queued);
+    if (this.closed) return Promise.resolve(null);
+    if (!this.atLineStart) this.line();
+    this.reader?.setPrompt(prompt);
+    if (this.reader) this.reader.prompt();
+    return new Promise((resolve) => (this.waiting = { resolve }));
+  }
+
+  private answer(line: string | null): void {
+    const { waiting } = this;
+    this.waiting = undefined;
+    this.atLineStart = true;
+    if (waiting) waiting.resolve(line);
+    else if (line !== null) this.lines.push(line);
+  }
+
+  private async approve(approval: Approval): Promise<void> {
+    // Anything typed earlier was not an answer to this question.
+    this.lines.length = 0;
+    this.line(this.style(33, `\n${plain(approval.title)}`));
+    if (approval.reason) this.line(this.style(33, plain(approval.reason)));
+    if (approval.diff) this.diff(approval.diff);
+    else this.line(plain(approval.detail));
+    const reply = (await this.ask(`Allow? [y]es${approval.sessionLabel ? ' / [a]lways this session' : ''} / [n]o, or say what to do instead: `))?.trim() ?? '';
+    const word = reply.toLowerCase();
+    const { runner } = this.core;
+    if (word === 'y' || word === 'yes') runner.respond(approval.id, { action: 'once' });
+    else if (approval.sessionLabel && (word === 'a' || word === 'always')) runner.respond(approval.id, { action: 'session' });
+    else runner.respond(approval.id, { action: 'deny', feedback: ['', 'n', 'no'].includes(word) ? undefined : reply });
+  }
+
+  /** Ctrl+C: stops the agent if it is working, and otherwise leaves. */
+  interrupt(): void {
+    if (this.core.runner.state(this.session.id).state !== 'idle') {
+      this.core.runner.stop(this.session.id);
+      this.line(this.dim('Stopped'));
+      if (this.waiting) this.answer(null);
+    } else this.reader?.close();
+  }
+
+  private async send(text: string): Promise<void> {
+    const done = new Promise<void>((resolve) => (this.idle = resolve));
+    try {
+      await this.core.runner.send(this.session.id, text, []);
+      await done;
+    } catch (error) {
+      this.line(this.style(31, plain((error as Error).message)));
+    } finally {
+      this.idle = undefined;
+    }
+    this.line();
+  }
+
+  async run(): Promise<void> {
+    const off = this.core.subscribe(this.onEvent);
+    this.reader = readline.createInterface({ input: this.terminal.input, output: this.terminal.output, terminal: this.terminal.tty, historySize: 200 });
+    this.reader.on('line', (line) => this.answer(line));
+    this.reader.on('SIGINT', () => this.interrupt());
+    this.reader.on('close', () => {
+      this.closed = true;
+      this.core.runner.stop(this.session.id);
+      this.answer(null);
+    });
+    this.line(`${this.style(1, 'SEA-LION')} in ${plain(this.root)}`);
+    this.line(this.dim('/help for commands, Ctrl+C to stop, /exit to leave'));
+    const { sandbox } = this.core;
+    const contained = await sandbox.status();
+    if (this.core.settings.get().sandbox && contained.kind === 'none') this.line(this.style(33, `No sandbox: ${contained.detail} You will be asked before every command.`));
+    await this.offerHooks();
+    while (!this.closed) {
+      let text = '';
+      for (;;) {
+        const line = await this.ask(text ? '… ' : `${this.session.mode === 'ask' ? '' : `${this.session.mode} `}> `);
+        if (line === null) break;
+        text += line;
+        if (!text.endsWith('\\')) break;
+        text = `${text.slice(0, -1)}\n`;
+      }
+      if (this.closed && !text.trim()) break;
+      if (!text.trim()) continue;
+      if (!(await this.command(text.trim()))) await this.send(text);
+      else if (this.closed) break;
+    }
+    off();
+    await this.core.store.flush(this.session.id);
+  }
+
+  private async offerHooks(): Promise<void> {
+    const project = await this.core.trust.read(this.root);
+    if (project.trusted) return;
+    if (project.error) return this.line(this.style(33, `.sealion/hooks.json is not valid: ${plain(project.error)}`));
+    this.line(this.style(33, 'This project wants to run these commands automatically:'));
+    for (const hook of project.hooks) this.line(`  ${hook.event}: ${plain(hook.command)}`);
+    const reply = await this.ask('Trust them? [y]es / [n]o: ');
+    if (/^y(es)?$/i.test(reply?.trim() ?? '')) await this.core.trust.trust(this.root, project.version);
+  }
+
+  /** Runs a built-in command. Returns false if the text should go to the agent. */
+  private async command(text: string): Promise<boolean> {
+    const [name, ...rest] = text.split(/\s+/);
+    const argument = rest.join(' ');
+    const { store, runner, settings } = this.core;
+    switch (name) {
+      case '/help': {
+        this.line(HELP);
+        for (const c of await listCommands([commandDir(this.root), ...this.core.plugins.commandDirs()])) this.line(`  /${c.name}  ${plain(c.description)}`);
+        return true;
+      }
+      case '/exit':
+      case '/quit':
+        this.reader?.close();
+        return true;
+      case '/clear':
+        this.session = this.fresh(this.session.mode === 'full' ? 'ask' : this.session.mode);
+        this.line(this.dim('New session'));
+        return true;
+      case '/plan':
+      case '/mode': {
+        const mode = name === '/plan' ? 'plan' : (argument as Mode);
+        if (!argument && name === '/mode') this.line(`Mode: ${this.session.mode}. Choose from ${MODES.join(', ')}.`);
+        else if (!MODES.includes(mode)) this.line(`There is no mode "${plain(argument)}".`);
+        else {
+          if (mode === 'full') {
+            const reply = await this.ask('The agent will edit files and run commands without asking. Type yes to confirm: ');
+            if (reply?.trim().toLowerCase() !== 'yes') return true;
+          }
+          this.session.mode = mode;
+          store.touch(this.session);
+        }
+        return true;
+      }
+      case '/diff': {
+        const changes = await runner.changes(this.session.id);
+        if (!changes.length) this.line('No files changed yet.');
+        for (const change of changes) {
+          this.line(this.style(1, `${plain(change.path)} (${change.status})`));
+          this.diff(change.diff);
+        }
+        return true;
+      }
+      case '/rewind': {
+        const last = this.session.messages.findLast((m) => m.role === 'user');
+        if (!last) return true;
+        const { files, ranCommands } = await runner.previewRewind(this.session.id, last.id);
+        if (files.length) this.line(`Files to restore: ${files.map(plain).join(', ')}`);
+        if (ranCommands) this.line('Commands also ran. Their effects stay.');
+        if (/^y(es)?$/i.test((await this.ask('Rewind the last message? [y]es / [n]o: '))?.trim() ?? '')) {
+          await runner.rewind(this.session.id, last.id, true);
+          this.line(this.dim('Rewound'));
+        }
+        return true;
+      }
+      case '/compact':
+        if (this.session.messages.length > 1) await runner.compact(this.session.id);
+        this.line(this.dim('Summarised'));
+        return true;
+      case '/resume': {
+        const past = store.list().filter((s) => s.project === this.root && s.id !== this.session.id).slice(0, 15);
+        if (!past.length) return this.line('There are no earlier sessions in this folder.'), true;
+        past.forEach((s, i) => this.line(`${String(i + 1).padStart(3)}  ${new Date(s.updatedAt).toLocaleString()}  ${plain(s.title)}`));
+        const choice = past[Number(await this.ask('Number to open: ')) - 1];
+        if (choice) this.open(store.get(choice.id));
+        return true;
+      }
+      case '/model':
+        if (argument) {
+          await settings.save({ model: argument });
+          runner.resetModel();
+        }
+        this.line(`Model: ${await runner.model().catch((error: Error) => plain(error.message))}`);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private open(session: Session): void {
+    this.session = session;
+    this.line(this.style(1, plain(session.title)));
+    for (const message of session.messages.slice(-4)) {
+      if (message.role === 'user') this.line(this.dim(`> ${plain(message.text)}`));
+      else this.show(message);
+    }
+  }
+}
+
+function summary(tool: ToolRun): string {
+  if (tool.path) return tool.path;
+  try {
+    const args = JSON.parse(tool.args || '{}');
+    return String(args.command ?? args.pattern ?? args.path ?? args.url ?? args.query ?? args.task ?? args.name ?? args.id ?? '').split('\n')[0].slice(0, 160);
+  } catch {
+    return '';
+  }
+}
+
+/** Runs one prompt without interaction. Anything that would need approval is refused. */
+export async function runOnce(core: Core, root: string, prompt: string, mode: Mode, output: Writable, session?: Session): Promise<number> {
+  const target = session ?? core.store.create('code', root);
+  target.mode = mode;
+  const done = new Promise<void>((resolve) => {
+    core.subscribe((event) => {
+      if (event.type === 'approval' && event.approval.sessionId === target.id) {
+        setImmediate(() => core.runner.respond(event.approval.id, {
+          action: 'deny', feedback: 'Nobody is available to approve this in scripted use. Continue without it, or explain what is needed.',
+        }));
+      }
+      if (event.type === 'state' && event.sessionId === target.id && event.state === 'idle') resolve();
+    });
+  });
+  await core.runner.send(target.id, prompt, []);
+  await done;
+  const last = target.messages.findLast((m) => m.role === 'assistant');
+  if (last?.text) output.write(`${plain(last.text).trimEnd()}\n`);
+  if (last?.error) console.error(plain(last.error));
+  return last && !last.error && !last.note ? 0 : 1;
+}
+

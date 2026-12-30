@@ -1,0 +1,221 @@
+import { ArrowUp, Brain, Paperclip, Square, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Attachment, CommandInfo, Mode } from '../../../shared/types.ts';
+import { api } from '../bridge.ts';
+import { attempt, get, goHome, openProject, sendPrompt, set, setMode, toast, useApp } from '../state.ts';
+import { stopCurrent } from './SessionView.tsx';
+import { DictateButton } from './Voice.tsx';
+
+const MODES: Record<Mode, string> = { ask: 'Ask first', edits: 'Accept edits', plan: 'Plan', full: 'Full access' };
+const IMAGE = /^image\/(png|jpeg|webp|gif)$/;
+
+const BUILT_IN: (CommandInfo & { code?: boolean; run(): unknown })[] = [
+  { name: 'clear', description: 'Start a new conversation', run: () => (get().session?.project ? openProject(get().session!.project) : goHome('chat')) },
+  { name: 'compact', description: 'Summarise earlier messages to free up context', run: () => get().session && api.compact(get().session!.id) },
+  { name: 'plan', description: 'Switch to Plan mode', code: true, run: () => setMode('plan') },
+  { name: 'diff', description: 'Show the files changed in this session', code: true, run: () => set({ panel: 'changes' }) },
+  { name: 'terminal', description: 'Show or hide the terminal', run: () => set({ drawer: !get().drawer }) },
+  { name: 'export', description: 'Save this conversation as Markdown', run: () => get().session && api.exportSession(get().session!.id) },
+  { name: 'model', description: 'Choose a model', run: () => set({ dialog: 'settings' }) },
+  { name: 'plugins', description: 'Manage plugins', run: () => set({ dialog: 'settings' }) },
+  { name: 'mcp', description: 'Manage MCP servers', run: () => set({ dialog: 'settings' }) },
+  { name: 'help', description: 'Show commands and shortcuts', run: () => set({ dialog: 'help' }) },
+];
+const INIT: CommandInfo = { name: 'init', description: 'Study the project and write SEALION.md' };
+
+const readAs = (file: File, how: 'readAsDataURL' | 'readAsText') =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader[how](file);
+  });
+
+async function toAttachment(file: File): Promise<Attachment> {
+  const name = file.name || 'pasted';
+  if (IMAGE.test(file.type)) {
+    if (file.size > 10_000_000) throw new Error(`${name} is larger than 10 MB.`);
+    return { name, kind: 'image', data: await readAs(file, 'readAsDataURL') };
+  }
+  if (file.size > 1_000_000) throw new Error(`${name} is larger than 1 MB.`);
+  const data = await readAs(file, 'readAsText');
+  if (data.includes('\0') || data.includes('\ufffd')) throw new Error(`${name} cannot be attached. Use a text file, or a PNG, JPEG, WebP or GIF image.`);
+  return { name, kind: 'text', data };
+}
+
+interface Suggestion {
+  label: string;
+  description?: string;
+  insert: string;
+  run?(): unknown;
+}
+
+export function Composer() {
+  const text = useApp((s) => s.draft);
+  const session = useApp((s) => s.session);
+  const settings = useApp((s) => s.settings)!;
+  const run = useApp((s) => s.run[s.session?.id ?? '']);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [selected, setSelected] = useState(0);
+  const [over, setOver] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const token = useRef({ start: 0, end: 0 });
+  const request = useRef(0);
+  const code = session?.kind === 'code';
+  const busy = !!run && run.state !== 'idle';
+
+  useLayoutEffect(() => {
+    const element = box.current!;
+    element.style.height = 'auto';
+    element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
+  }, [text]);
+  useEffect(() => box.current?.focus(), []);
+
+  async function suggest(value: string, caret: number): Promise<void> {
+    const ticket = ++request.current;
+    const before = value.slice(0, caret);
+    const slash = /^\/([\w-]*)$/.exec(before);
+    const at = code ? /(?:^|\s)@([^\s"]*)$/.exec(before) : null;
+    let found: Suggestion[] = [];
+    if (slash) {
+      token.current = { start: 0, end: caret };
+      const custom = session ? await api.listCommands(session.id).catch(() => []) : [];
+      found = [
+        ...BUILT_IN.filter((c) => code || !c.code).map((c) => ({ label: `/${c.name}`, description: c.description, insert: '', run: c.run })),
+        ...(code ? [INIT, ...custom] : []).map((c) => ({ label: `/${c.name}`, description: c.description, insert: `/${c.name} ` })),
+      ].filter((s) => s.label.startsWith(before));
+    } else if (at && session) {
+      token.current = { start: caret - at[1].length - 1, end: caret };
+      const paths = await api.findFiles(session.id, at[1]).catch(() => []);
+      found = paths.slice(0, 10).map((path) => ({ label: path, insert: path.includes(' ') ? `@"${path}" ` : `@${path} ` }));
+    }
+    if (ticket !== request.current) return;
+    setSuggestions(found);
+    setSelected(0);
+  }
+
+  function accept(suggestion: Suggestion): void {
+    setSuggestions([]);
+    request.current++;
+    if (suggestion.run) {
+      set({ draft: '' });
+      void attempt(Promise.resolve().then(() => suggestion.run!()).then(() => {}));
+      return;
+    }
+    const { start, end } = token.current;
+    set({ draft: text.slice(0, start) + suggestion.insert + text.slice(end) });
+    const caret = start + suggestion.insert.length;
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(caret, caret);
+    });
+  }
+
+  function submit(): void {
+    if (!text.trim() && !files.length) return;
+    if (!settings.hasKey && new URL(settings.baseUrl).hostname === 'api.sea-lion.ai') return set({ dialog: 'settings' });
+    const builtIn = BUILT_IN.find((c) => text.trim() === `/${c.name}`);
+    if (builtIn) return accept({ label: '', insert: '', run: builtIn.run });
+    const sent = { text, files };
+    set({ draft: '' });
+    setFiles([]);
+    request.current++;
+    setSuggestions([]);
+    sendPrompt(text, files).catch((error: Error) => {
+      toast(error.message);
+      // Give the prompt back rather than losing it.
+      if (!get().draft) set({ draft: sent.text });
+      setFiles(sent.files);
+    });
+  }
+
+  const attach = async (list: Iterable<File>) => {
+    for (const file of list) {
+      const attachment = await attempt(toAttachment(file));
+      if (attachment) setFiles((current) => [...current, attachment].slice(0, 20));
+    }
+  };
+
+  function onKeyDown(event: React.KeyboardEvent): void {
+    // Enter confirms a word in Chinese, Thai and other input methods; it must not send.
+    if (event.nativeEvent.isComposing) return;
+    if (suggestions.length) {
+      const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+      if (step) setSelected((selected + step + suggestions.length) % suggestions.length);
+      else if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) accept(suggestions[selected]);
+      else if (event.key === 'Escape') setSuggestions([]);
+      else return;
+      event.preventDefault();
+    } else if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      submit();
+    } else if (event.key === 'Escape' && busy) {
+      stopCurrent();
+    } else if (event.key === 'Tab' && event.shiftKey && code) {
+      event.preventDefault();
+      const order: Mode[] = ['ask', 'edits', 'plan'];
+      void attempt(setMode(order[(order.indexOf(session!.mode) + 1) % order.length]));
+    }
+  }
+
+  const used = Math.min(100, Math.round(((session?.usedTokens ?? 0) / settings.contextWindow) * 100));
+  const model = settings.model === 'auto' ? 'SEA-LION v5 397B' : settings.model.split('/').pop();
+  return (
+    <div
+      className="composer" data-over={over}
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); void attach(e.dataTransfer.files); }}
+    >
+      {suggestions.length > 0 && (
+        <ul className="suggestions" role="listbox" id="suggestions">
+          {suggestions.map((s, i) => (
+            <li key={s.label} id={`suggestion-${i}`} role="option" aria-selected={i === selected} onPointerDown={(e) => { e.preventDefault(); accept(s); }}>
+              <strong>{s.label}</strong> <span>{s.description}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {files.length > 0 && (
+        <div className="attachments">
+          {files.map((file, i) => (
+            <span className="chip" key={i}>
+              {file.kind === 'image' && <img src={file.data} alt="" />}{file.name}
+              <button className="icon" aria-label={`Remove ${file.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={12} /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={box} rows={1} value={text} aria-label="Message"
+        placeholder={busy ? 'Add a message while it works' : code ? 'Describe a task. Use @ for files and / for commands' : 'Message SEA-LION'}
+        aria-autocomplete="list" aria-controls="suggestions" aria-activedescendant={suggestions.length ? `suggestion-${selected}` : undefined}
+        onChange={(e) => { set({ draft: e.target.value }); void suggest(e.target.value, e.target.selectionStart); }}
+        onKeyDown={onKeyDown}
+        onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files); } }}
+      />
+      <div className="composer-bar">
+        <button className="icon" title="Attach files" aria-label="Attach files" onClick={() => picker.current?.click()}><Paperclip size={16} /></button>
+        <DictateButton />
+        <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ''; }} />
+        {code && (
+          <select aria-label="Permission mode" data-mode={session.mode} value={session.mode} onChange={(e) => void attempt(setMode(e.target.value as Mode))}>
+            {Object.entries(MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        )}
+        <button
+          className="toggle" aria-pressed={settings.thinking} title="Reason before answering. Slower, but better on hard problems."
+          onClick={() => void attempt(api.saveSettings({ thinking: !settings.thinking }).then((next) => set({ settings: next })))}
+        ><Brain size={15} /> Thinking</button>
+        <span className="spacer" />
+        {used > 0 && <span className="quiet" title={`${session!.usedTokens.toLocaleString()} of ${settings.contextWindow.toLocaleString()} tokens`}>{used}% context</span>}
+        <button className="link quiet model" onClick={() => set({ dialog: 'settings' })}>{model}</button>
+        {busy && !text.trim()
+          ? <button className="send" onClick={stopCurrent} aria-label="Stop"><Square size={14} fill="currentColor" /></button>
+          : <button className="send" onClick={submit} disabled={!text.trim() && !files.length} aria-label="Send"><ArrowUp size={18} /></button>}
+      </div>
+    </div>
+  );
+}
