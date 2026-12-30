@@ -15,7 +15,7 @@ export interface Launch {
 
 const run = (file: string, args: string[]) =>
   new Promise<{ ok: boolean; output: string }>((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => resolve({ ok: !error, output: `${stdout}${stderr}`.trim() }));
+    execFile(file, args, { windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => resolve({ ok: !error, output: `${stdout}${stderr}`.trim() || (error ? `code ${error.code}` : '') }));
   });
 
 /** Folders and files in the home folder that hold credentials. */
@@ -80,7 +80,7 @@ export class Sandbox {
       const probe = await run(this.helper, [path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'), '/c', 'exit 0']);
       return probe.ok
         ? { kind: 'low-integrity', detail: 'Commands can change only the project folder. They can still read your files and use the network.' }
-        : { kind: 'none', detail: 'The sandbox helper could not run on this computer.' };
+        : { kind: 'none', detail: `The sandbox could not start on this computer (${probe.output.split('\n')[0].slice(0, 150)}).` };
     }
     if (process.platform !== 'linux') return { kind: 'none', detail: 'There is no sandbox for this operating system.' };
     const bwrap = onPath('bwrap');

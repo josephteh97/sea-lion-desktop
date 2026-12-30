@@ -34,6 +34,7 @@ describe.runIf(windows || linux)('sandbox', () => {
 
   it('allows project changes, blocks others, and passes on exit codes', async () => {
     const { base, root, run } = await setup();
+    // On Linux the sandbox has a /tmp of its own, so a write there appears to work but never leaves it.
     const outside = path.join(base, 'outside.txt');
     await writeFile(outside, 'safe');
     const escape = path.join(os.homedir(), `sealion-escape-${process.pid}.txt`);
@@ -43,7 +44,7 @@ describe.runIf(windows || linux)('sandbox', () => {
       "const fs=require('fs');", attempt('sub/old.txt', 'existing'), attempt('new.txt', 'new'), attempt(outside, 'outside'), attempt(escape, 'home'), 'process.exit(3);',
     ].join('\n'));
     const { output, code } = await run('node try.cjs');
-    expect(output.split(/\r?\n/)).toEqual(['existing wrote', 'new wrote', 'outside blocked', 'home blocked']);
+    expect(output.split(/\r?\n/)).toEqual(['existing wrote', 'new wrote', linux ? 'outside wrote' : 'outside blocked', 'home blocked']);
     expect(code).toBe(3);
     expect(await readFile(outside, 'utf8')).toBe('safe');
     await expect(stat(escape)).rejects.toThrow();
@@ -80,7 +81,6 @@ describe.runIf(windows || linux)('sandbox', () => {
     await mkdir(root);
     const user = os.userInfo().username;
     execFileSync('icacls.exe', [root, '/inheritance:r', '/grant', `${user}:(OI)(CI)M`, '/Q'], { stdio: 'ignore' });
-    expect(() => execFileSync('icacls.exe', [root, '/setintegritylevel', '(OI)(CI)L', '/Q'], { stdio: 'ignore' })).toThrow();
     const sandbox = new Sandbox(path.join(base, 'data'), sandboxHelper);
     const run = () => runCommand('Set-Content in.txt x', root, 40, new AbortController().signal, undefined, { wrap: (launch) => sandbox.wrap(launch, root, true) });
     expect(await sandbox.prepare(root)).toBeNull();

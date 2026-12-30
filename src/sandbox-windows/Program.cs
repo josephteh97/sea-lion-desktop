@@ -9,7 +9,7 @@ static class Program
 {
     const uint TokenAccess = 0x0002 | 0x0001 | 0x0008 | 0x0080; // duplicate, assign, query, adjust default
     const uint DisableMaxPrivilege = 0x1, LuaToken = 0x4;
-    const int TokenIntegrityLevel = 25;
+    const int TokenOwner = 4, TokenDefaultDacl = 6, TokenIntegrityLevel = 25;
     const uint CreateSuspended = 0x4, CreateNoWindow = 0x08000000;
     const uint KillOnJobClose = 0x2000, DieOnUnhandledException = 0x400;
 
@@ -48,6 +48,10 @@ static class Program
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSidToSidW(string text, out IntPtr sid);
     [DllImport("advapi32.dll")] static extern int GetLengthSid(IntPtr sid);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref SidAndAttributes info, int size);
+    [DllImport("advapi32.dll", SetLastError = true, EntryPoint = "SetTokenInformation")] static extern bool SetTokenPointer(IntPtr token, int kind, ref IntPtr info, int size);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, out IntPtr descriptor, IntPtr size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool CreateProcessAsUserW(IntPtr token, string application, System.Text.StringBuilder commandLine, IntPtr a, IntPtr b, bool inherit,
         uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInfo process);
@@ -82,6 +86,16 @@ static class Program
             Check(OpenProcessToken(GetCurrentProcess(), TokenAccess, out own), "OpenProcessToken");
             // Also drops administrator rights, in case the app itself was started with them.
             Check(CreateRestrictedToken(own, DisableMaxPrivilege | LuaToken, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out token), "CreateRestrictedToken");
+            // Under an administrator, new objects belong to the Administrators group, whose rights were just dropped.
+            // Without this, the command could not even open its own process and would fail to start.
+            string user = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+            IntPtr owner, descriptor, dacl;
+            bool present, defaulted;
+            Check(ConvertStringSidToSidW(user, out owner), "ConvertStringSidToSid user");
+            Check(SetTokenPointer(token, TokenOwner, ref owner, IntPtr.Size), "SetTokenInformation owner");
+            Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;SY)(A;;GA;;;" + user + ")", 1, out descriptor, IntPtr.Zero), "ConvertStringSecurityDescriptor");
+            Check(GetSecurityDescriptorDacl(descriptor, out present, out dacl, out defaulted), "GetSecurityDescriptorDacl");
+            Check(SetTokenPointer(token, TokenDefaultDacl, ref dacl, IntPtr.Size), "SetTokenInformation dacl");
             Check(ConvertStringSidToSidW("S-1-16-4096", out sid), "ConvertStringSidToSid"); // low integrity
             SidAndAttributes label = new SidAndAttributes { Sid = sid, Attributes = 0x20 };
             Check(SetTokenInformation(token, TokenIntegrityLevel, ref label, Marshal.SizeOf(label) + GetLengthSid(sid)), "SetTokenInformation");

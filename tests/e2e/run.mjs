@@ -33,8 +33,10 @@ const launch = () => electron.launch({
   ...(executablePath ? { executablePath, args } : { args: ['.', ...args] }),
   env: { ...process.env, SEALION_DATA_DIR: path.join(temp, 'data') },
 });
+let current = '';
 const step = async (name, work) => {
   const start = Date.now();
+  current = name;
   await work();
   console.log(`ok   ${name} (${Date.now() - start} ms)`);
 };
@@ -243,6 +245,11 @@ try {
   failed = true;
   console.error('FAIL', error);
   console.error('console errors:', errors);
+  if (process.env.GITHUB_ACTIONS) {
+    const visible = await page.evaluate(() => document.body.innerText).catch(() => '(no page)');
+    const report = `${error.message}\n--- on screen ---\n${visible.slice(0, 1500)}`;
+    console.log(`::error title=End-to-end: ${current}::${report.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
+  }
   await shot('failure').catch(() => {});
 } finally {
   await app.close().catch(() => {});
