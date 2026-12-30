@@ -8,7 +8,7 @@
 ## 2. Agent features
 
 - [x] 2.1 Add the Windows helper and sandbox; verify tests that outside writes fail and project writes succeed
-- [ ] 2.2 Add the Linux sandbox; verify the same tests plus hidden credentials and blocked network
+- [x] 2.2 Add the Linux sandbox; verify the same tests plus hidden credentials and blocked network
 - [x] 2.3 Ask whenever a command would run uncontained; verify the permission table tests
 - [x] 2.4 Add hooks and project trust; verify tests for blocking, context and changed files
 - [x] 2.5 Add plugins and skills; verify tests for install, review, enable and removal
@@ -29,4 +29,4 @@
 
 ## 5. Integration check
 
-- [ ] 5.1 Run all tests on Windows and Linux in CI; verify both pass
+- [x] 5.1 Run all tests on Windows and Linux in CI; verify both pass

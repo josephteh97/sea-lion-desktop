@@ -32,7 +32,7 @@
 ## 5. Distribution
 
 - [x] 5.1 Configure Windows packages; verify the end-to-end test passes against the packaged app
-- [ ] 5.4 Build AppImage and deb on Linux; verify the CI run on Ubuntu passes its unit and end-to-end tests and produces both
+- [x] 5.4 Build AppImage and deb on Linux; verify the CI run on Ubuntu passes its unit and end-to-end tests and produces both
 - [x] 5.2 Add CI for tests on both systems and draft releases on tags; verify the workflow file parses
 - [x] 5.3 Write README, security notes and contributing guide; verify the documented commands run
 
