@@ -1,7 +1,7 @@
 import { ArrowDown, FileDiff, FolderOpen, FolderTree, SquareTerminal } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../bridge.ts';
-import { attempt, get, openProject, set, useApp, type Panel } from '../state.ts';
+import { attempt, get, openProject, sendPrompt, set, setMode, useApp, type Panel } from '../state.ts';
 import { ApprovalCard } from './Approval.tsx';
 import { HooksBanner } from './Extensions.tsx';
 import { Composer } from './Composer.tsx';
@@ -136,9 +136,26 @@ function Footer() {
           <ul>{todos.map((t, i) => <li key={i} data-status={t.status}>{t.text}</li>)}</ul>
         </details>
       )}
+      <PlanBar />
       {waiting && <ApprovalCard key={waiting.id} approval={waiting} />}
       <Composer key={session?.id ?? 'new'} />
     </div>
+  );
+}
+
+/** Offered under a finished plan, so that carrying it out takes one click. */
+function PlanBar() {
+  const session = useApp((s) => s.session);
+  const state = useApp((s) => s.run[s.session?.id ?? '']?.state ?? 'idle');
+  const last = session?.messages.at(-1);
+  if (session?.mode !== 'plan' || state !== 'idle' || last?.role !== 'assistant' || !last.text || last.error || last.note) return null;
+  const go = (mode: 'auto' | 'ask') => () => void attempt(setMode(mode).then(() => sendPrompt('Go ahead with the plan.', [])));
+  return (
+    <section className="plan-bar" aria-label="Carry out the plan">
+      <span>Ready to carry out this plan?</span>
+      <button className="primary" onClick={go('auto')}>Start in Auto</button>
+      <button onClick={go('ask')}>Start in Manual</button>
+    </section>
   );
 }
 

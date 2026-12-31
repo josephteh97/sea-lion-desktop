@@ -50,6 +50,22 @@ describe.runIf(windows || linux)('sandbox', () => {
     await expect(stat(escape)).rejects.toThrow();
   });
 
+  it('protects git hooks and settings from commands', async () => {
+    const base = await tempDir();
+    const root = path.join(base, 'repo');
+    await mkdir(path.join(root, '.git', 'hooks'), { recursive: true });
+    await writeFile(path.join(root, '.git', 'config'), 'mine');
+    await mkdir(path.join(root, '.sealion'));
+    const sandbox = new Sandbox(path.join(base, 'data'), sandboxHelper);
+    await mkdir(path.join(base, 'data'));
+    expect(await sandbox.prepare(root)).toBeNull();
+    await writeFile(path.join(root, 'try.cjs'), `const fs = require('fs');
+for (const f of ['.git/hooks/pre-commit', '.git/config', '.sealion/hooks.json', '.git/index']) try { fs.writeFileSync(f, 'x'); console.log('wrote', f); } catch { console.log('blocked', f); }`);
+    const { output } = await runCommand('node try.cjs', root, 40, new AbortController().signal, undefined, { wrap: (launch) => sandbox.wrap(launch, root, true) });
+    expect(output.split(/\r?\n/)).toEqual(['blocked .git/hooks/pre-commit', 'blocked .git/config', 'blocked .sealion/hooks.json', 'wrote .git/index']);
+    expect(await readFile(path.join(root, '.git', 'config'), 'utf8')).toBe('mine');
+  });
+
   it('lets git and temporary files work', async () => {
     const { run } = await setup();
     const { output, code } = await run(`git init -q; git add -A; git status --short; ${node("const p=require('path').join(require('os').tmpdir(),'t'+process.pid);require('fs').writeFileSync(p,'');require('fs').rmSync(p);console.log('temp ok')")}`);

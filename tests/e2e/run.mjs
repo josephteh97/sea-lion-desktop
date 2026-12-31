@@ -24,7 +24,13 @@ const api = await startFakeApi((body) => {
   }
   if (text.includes('Change the greeting')) return { reasoning: 'I should read the file.', text: 'Reading the file first.', tools: [{ name: 'Read', args: { path: 'greet.js' } }] };
   if (text.includes('page')) return { reasoning: 'A small page will do.', text: `Here is a page.\n\n\`\`\`html\n${PAGE}\n\`\`\`\n\n<img src=x onerror="window.pwned=1"><script>window.pwned=1</script>\n\n| Kota | Negara |\n|---|---|\n| Medan | Indonesia |` };
+  if (text.includes('Plan a trip')) return { text: '1. Choose dates\n2. Book the ferry' };
+  if (text.includes('Go ahead with the plan')) return { text: 'The ferry is booked.' };
+  if (text.includes('Remember that')) return { tools: [{ name: 'Remember', args: { text: 'Lives in Medan' } }] };
   return { text: 'Halo! Ada yang bisa saya bantu?' };
+}, undefined, (body) => {
+  const text = body.messages[1].content;
+  return text.includes('Make a page') ? 'City Table Page' : text.includes('telefon') ? 'Sapaan Telefon' : text.includes('trip') ? 'Island Trip Plan' : 'Other Topic';
 });
 
 const args = process.platform === 'linux' && process.env.CI ? ['--no-sandbox', '--disable-gpu'] : [];
@@ -82,6 +88,7 @@ try {
     await page.getByRole('cell', { name: 'Medan' }).waitFor();
     assert.equal(api.requests[0].messages.at(-1).content[0].type, 'image_url');
     assert.equal(await page.evaluate(() => window.pwned), undefined);
+    await page.getByRole('button', { name: 'City Table Page', exact: true }).waitFor();
   });
 
   await step('previews run in isolation', async () => {
@@ -94,6 +101,48 @@ try {
     assert.deepEqual(await inner.evaluate(() => [typeof window.bridge, typeof window.RTCPeerConnection, document.compatMode]), ['undefined', 'undefined', 'CSS1Compat']);
     assert.equal(await inner.evaluate(() => { try { return typeof parent.document; } catch { return 'denied'; } }), 'denied');
     await shot('3-chat');
+  });
+
+  await step('chat has modes and effort, and a plan can be carried out', async () => {
+    await page.getByRole('button', { name: 'New chat' }).click();
+    assert.deepEqual(await page.getByLabel('Mode', { exact: true }).locator('option').allInnerTexts(), ['Plan', 'Manual', 'Auto']);
+    await page.getByLabel('Mode', { exact: true }).selectOption('plan');
+    await page.getByLabel('Effort', { exact: true }).selectOption('low');
+    await page.waitForFunction(async () => (await window.bridge.call('getSettings', [])).ok.effort === 'low');
+    await box().fill('Plan a trip');
+    await box().press('Enter');
+    const start = page.getByRole('button', { name: 'Start in Auto' });
+    await start.waitFor();
+    await page.getByRole('button', { name: 'Island Trip Plan', exact: true }).waitFor();
+    await shot('3b-plan');
+    await start.click();
+    await page.getByText('The ferry is booked.').waitFor();
+    assert.equal(await page.getByLabel('Mode', { exact: true }).inputValue(), 'auto');
+    const sent = api.requests.filter((r) => /PLAN MODE/.test(r.messages[0].content));
+    assert.deepEqual(sent.map((r) => [r.reasoning_effort, r.thinking_token_budget]), [['low', 2048]]);
+    await box().press('Shift+Tab');
+    await page.waitForFunction(() => document.querySelector('select[aria-label="Mode"]').value === 'plan');
+  });
+
+  await step('memories are saved, shown and edited', async () => {
+    await page.getByRole('button', { name: 'New chat' }).click();
+    assert.equal(await page.getByLabel('Mode', { exact: true }).inputValue(), 'ask', 'planning is for one chat');
+    await box().fill('Remember that I live in Medan');
+    await box().press('Enter');
+    await page.getByText('Ada yang bisa saya bantu?').or(page.getByText('Done.')).first().waitFor();
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    const entry = dialog.getByLabel('Memory', { exact: true });
+    assert.equal(await entry.inputValue(), 'Lives in Medan');
+    await entry.fill('Lives in Jakarta');
+    await entry.press('Enter');
+    await dialog.getByLabel('New memory').fill('Prefers tabs');
+    await dialog.getByLabel('New memory').press('Enter');
+    await dialog.getByRole('button', { name: 'Delete memory: Prefers tabs' }).waitFor();
+    await dialog.getByRole('button', { name: 'Delete memory: Lives in Jakarta' }).waitFor();
+    await dialog.getByRole('heading', { name: 'Conversations and memory' }).scrollIntoViewIfNeeded();
+    await shot('3c-memory');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
   });
 
   await step('the agent edits a file only after approval', async () => {
@@ -171,16 +220,22 @@ try {
     await phone.getByRole('heading', { name: 'What can I help with?' }).waitFor();
     assert.equal(new URL(phone.url()).hash, '', 'the code must not stay in the address');
     assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page must fit the screen');
+    await phone.getByLabel('Mode', { exact: true }).selectOption('auto');
+    await phone.getByLabel('Effort', { exact: true }).selectOption('medium');
+    // The computer follows a change made on the phone.
+    await page.waitForFunction(() => document.querySelector('#effort')?.value === 'medium');
     await phone.getByRole('textbox', { name: 'Message' }).fill('Halo dari telefon');
     await phone.getByRole('button', { name: 'Send' }).click();
     await phone.getByText('Ada yang bisa saya bantu?').waitFor();
+    assert.equal(await phone.getByLabel('Mode', { exact: true }).inputValue(), 'auto');
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the controls must fit the screen');
     await shot('8-phone', phone);
     await phone.getByRole('button', { name: 'Open menu' }).click();
-    await phone.getByRole('button', { name: 'Make a page', exact: true }).click();
+    await phone.getByRole('button', { name: 'City Table Page', exact: true }).click();
     await phone.getByRole('button', { name: 'Preview' }).click();
     await phone.frameLocator('iframe[title=Preview]').getByText('script ran').waitFor();
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
-    await page.getByRole('button', { name: 'Halo dari telefon', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Sapaan Telefon', exact: true }).waitFor();
     await app.evaluate(({ BrowserWindow }, phoneId) => BrowserWindow.fromId(phoneId)?.destroy(), id);
     await page.evaluate(() => window.bridge.call('setRemote', [false, false]));
     await assert.rejects(fetch(links[0]));
@@ -232,7 +287,7 @@ try {
     page = await app.firstWindow();
     page.setDefaultTimeout(15_000);
     watch();
-    await page.getByRole('button', { name: 'Make a page', exact: true }).click();
+    await page.getByRole('button', { name: 'City Table Page', exact: true }).click();
     await page.getByRole('cell', { name: 'Medan' }).waitFor();
     // CI machines have no keyring, so there the key is kept in memory only.
     const { hasKey, keyStorage } = await page.evaluate(async () => (await window.bridge.call('getSettings', [])).ok);

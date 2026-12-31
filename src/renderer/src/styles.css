@@ -182,7 +182,15 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer > textarea { border: 0; padding: 4px; background: none; outline: none; resize: none; line-height: 1.5; max-height: 260px; }
 .composer-bar { display: flex; align-items: center; gap: 8px; font-size: .85rem; }
 .composer-bar .spacer { flex: 1; }
-.composer-bar select, .composer-bar .toggle { padding: 3px 9px; }
+.composer-bar select { padding: 3px 9px; }
+.composer-bar select[data-mode="auto"], .composer-bar select[data-mode="plan"] { color: var(--accent-text); border-color: var(--accent-text); }
+.effort { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+.effort select { color: var(--text); }
+.plan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--accent-text); border-radius: 11px; background: var(--raised); font-size: .9rem; }
+.plan-bar span { flex: 1; min-width: 180px; }
+.memories { list-style: none; padding: 0; display: grid; gap: 6px; }
+.memories li { display: flex; align-items: center; gap: 8px; }
+.memories input { flex: 1; }
 .composer-bar select[data-mode="full"] { color: var(--danger); border-color: var(--danger); }
 .send { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 50%; background: var(--accent); border-color: var(--accent); color: #fff; }
 .suggestions { position: absolute; z-index: 4; bottom: calc(100% + 6px); left: 0; right: 0; max-height: 280px; overflow-y: auto; list-style: none; padding: 5px; background: var(--raised); border: 1px solid var(--line); border-radius: 11px; box-shadow: 0 8px 24px rgb(0 0 0 / .16); }
@@ -280,7 +288,7 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; backg
   .bubble { max-width: 94%; }
   .composer > textarea, dialog input, dialog textarea, dialog select { font-size: 16px; }
   .composer-bar { flex-wrap: wrap; }
-  .composer-bar .model { display: none; }
+  .composer-bar .model, .effort span { display: none; }
   .row-more, .message.user .actions { opacity: 1; }
   .approval-actions > button { flex: 1; justify-content: center; }
   .approval-actions form { flex-basis: 100%; }

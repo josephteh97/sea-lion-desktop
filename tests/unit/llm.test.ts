@@ -3,7 +3,7 @@ import { chat, listModels, resolveFlagship, sseData, type ChatRequest } from '..
 import { fakeApi } from './helpers.ts';
 
 const request = (extra: Partial<ChatRequest> = {}): ChatRequest => ({
-  model: 'm', messages: [{ role: 'user', content: 'hi' }], thinking: true, maxTokens: 100, signal: new AbortController().signal, ...extra,
+  model: 'm', messages: [{ role: 'user', content: 'hi' }], effort: 'high', maxTokens: 100, signal: new AbortController().signal, ...extra,
 });
 const endpoint = (baseUrl: string) => ({ baseUrl, apiKey: 'k', fetch });
 
@@ -48,10 +48,23 @@ describe('chat', () => {
     expect(result.usedTokens).toBe(42);
   });
 
+  it('drops the thinking budget for a server that rejects it, and remembers that', async () => {
+    const api = await fakeApi((body) => (body.thinking_token_budget ? { status: 400 } : { text: 'ok' }));
+    for (const effort of ['low', 'medium'] as const) await chat(endpoint(api.baseUrl), request({ effort, maxTokens: 30_000 }));
+    expect(api.requests.map((r) => r.thinking_token_budget)).toEqual([2048, undefined, undefined]);
+  });
+
+  it('does not blame the budget for other bad requests', async () => {
+    const api = await fakeApi((_body, index) => (index < 2 ? { status: 400 } : { text: 'ok' }));
+    await expect(chat(endpoint(api.baseUrl), request({ effort: 'low' }))).rejects.toThrow('scripted failure');
+    await chat(endpoint(api.baseUrl), request({ effort: 'low' }));
+    expect(api.requests[2]).toMatchObject({ reasoning_effort: 'low', thinking_token_budget: 50 });
+  });
+
   it('only mentions thinking when it is off', async () => {
     const api = await fakeApi([{ text: 'a' }, { text: 'b' }]);
     await chat(endpoint(api.baseUrl), request());
-    await chat(endpoint(api.baseUrl), request({ thinking: false }));
+    await chat(endpoint(api.baseUrl), request({ effort: 'off' }));
     expect(api.requests[0]).not.toHaveProperty('chat_template_kwargs');
     expect(api.requests[1].chat_template_kwargs).toEqual({ enable_thinking: false });
   });

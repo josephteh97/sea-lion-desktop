@@ -18,6 +18,17 @@ describe('SettingsStore', () => {
     expect(reopened.apiKey()).toBe('sk-secret');
   });
 
+  it('carries over the earlier thinking switch', async () => {
+    for (const [thinking, effort] of [[false, 'off'], [true, 'high']] as const) {
+      const file = path.join(await tempDir(), 'settings.json');
+      await writeFile(file, JSON.stringify({ settings: { thinking } }));
+      const store = new SettingsStore(file, vault());
+      await store.load();
+      expect(store.get()).toMatchObject({ effort });
+      expect(store.get()).not.toHaveProperty('thinking');
+    }
+  });
+
   it('keeps the key in memory only without encryption', async () => {
     const file = path.join(await tempDir(), 'settings.json');
     const store = new SettingsStore(file, vault(false));

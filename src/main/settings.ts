@@ -14,7 +14,9 @@ export interface Vault {
 export const DEFAULTS: Settings = {
   baseUrl: 'https://api.sea-lion.ai/v1',
   model: 'auto',
-  thinking: true,
+  effort: 'high',
+  autoTitle: true,
+  memory: true,
   maxTokens: 32_768,
   contextWindow: 262_144,
   customInstructions: '',
@@ -52,7 +54,9 @@ export class SettingsStore {
   async load(): Promise<void> {
     try {
       const saved = JSON.parse(await readFile(this.file, 'utf8'));
-      this.settings = { ...DEFAULTS, ...saved.settings };
+      const { thinking, ...settings } = saved.settings ?? {};
+      // Earlier versions could only turn thinking on or off.
+      this.settings = { ...DEFAULTS, ...(thinking === false ? { effort: 'off' } : {}), ...settings };
       this.keys = saved.keys ?? {};
     } catch (error) {
       if (!isMissing(error)) console.error('Settings could not be read; using defaults.');

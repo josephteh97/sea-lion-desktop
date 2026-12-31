@@ -9,14 +9,16 @@ import { isMissing } from '../files.ts';
 import { ApiError, chat, listModels, resolveFlagship, type ChatRequest, type Endpoint, type WireMessage } from '../llm.ts';
 import { runHooks, type Hook } from '../hooks.ts';
 import type { McpManager } from '../mcp.ts';
+import type { Memory } from '../memory.ts';
 import type { Skill } from '../plugins.ts';
 import { summarize, type SessionStore, type Snapshot } from '../store.ts';
 import { decide, resolveTarget, type Verdict } from './permissions.ts';
 import { expandCommand, isBinary, mentionsIn } from './project.ts';
 import { COMPACT_PROMPT, estimateTokens, systemPrompt, toWire } from './prompt.ts';
+import { cleanTitle, firstTitle, needsTitle, questions, titleRequest } from './titles.ts';
 import { clip, killTree, type Running } from './shell.ts';
 import type { Sandbox } from './sandbox.ts';
-import { CHAT_TOOLS, parseArgs, planTool, RESEARCH_TOOLS, toolSchemas, type Plan, type ToolContext } from './tools.ts';
+import { CHAT_TOOLS, MEMORY_TOOLS, parseArgs, planTool, RESEARCH_TOOLS, toolSchemas, type Plan, type ToolContext } from './tools.ts';
 
 const MAX_STEPS = 100;
 const RESEARCH_STEPS = 25;
@@ -34,6 +36,7 @@ interface Live {
 
 export interface RunnerDeps {
   store: SessionStore;
+  memory: Memory;
   mcp: McpManager;
   settings(): Settings;
   endpoint(): Endpoint;
@@ -49,6 +52,9 @@ export interface RunnerDeps {
 export class Runner {
   private live = new Map<string, Live>();
   private resolved?: { key: string; model: string };
+  private naming = new Map<string, AbortController>();
+  /** Turned off for one-off scripted prompts, where a name would only cost a request. */
+  names = true;
 
   constructor(private readonly deps: RunnerDeps) {}
 
@@ -76,6 +82,12 @@ export class Runner {
       type: 'meta', sessionId: session.id, mode: session.mode, todos: session.todos,
       usedTokens: session.usedTokens, compacted: !!session.compaction,
     });
+  }
+
+  /** Tells every open window about a change made in one of them. */
+  announce(session: Session): void {
+    this.emitMeta(session);
+    if (session.messages.length) this.deps.emit({ type: 'session', session: summarize(session) });
   }
 
   private publish(session: Session, message: Message): void {
@@ -119,7 +131,10 @@ export class Runner {
       id: randomUUID(), role: 'user', ts: Date.now(), text,
       ...(attachments.length ? { attachments } : {}), ...(expanded !== text ? { expanded } : {}),
     };
-    if (!session.messages.length) session.title = text.trim().split('\n')[0].slice(0, 60) || attachments[0]?.name || session.title;
+    if (!session.messages.length && !session.renamed) {
+      session.title = firstTitle(text, attachments[0]?.name) || session.title;
+      session.titled = undefined;
+    }
     session.messages.push(message);
     session.usedTokens += Math.ceil(expanded.length / 3);
     this.publish(session, message);
@@ -160,11 +175,13 @@ export class Runner {
   /** Stops everything a session started, before it is deleted or the app quits. */
   dispose(id: string): void {
     this.stop(id);
+    this.naming.get(id)?.abort();
     for (const running of this.of(id).background.values()) if (running.code === undefined) killTree(running.child);
     this.live.delete(id);
   }
 
   disposeAll(): void {
+    this.names = false;
     for (const id of [...this.live.keys()]) this.dispose(id);
   }
 
@@ -206,7 +223,37 @@ export class Runner {
       this.deps.emit({ type: 'session', session: summarize(session) });
       // A prompt can arrive just as a run is ending, or during a manual compaction.
       if (!controller.signal.aborted && session.messages.at(-1)?.role === 'user') this.start(session);
+      else if (!controller.signal.aborted) void this.name(session);
       await this.deps.store.flush(session.id).catch((error) => console.error('Saving failed:', error.message));
+    }
+  }
+
+  /** Names a conversation by its topic. A failure changes nothing, and the next answer tries again. */
+  private async name(session: Session): Promise<void> {
+    const { id } = session;
+    const last = session.messages.at(-1);
+    if (!this.names || !this.deps.settings().autoTitle || this.naming.has(id)) return;
+    if (last?.role !== 'assistant' || last.error || !needsTitle(session)) return;
+    const controller = new AbortController();
+    this.naming.set(id, controller);
+    const asked = questions(session);
+    try {
+      let reply = '';
+      await chat(this.deps.endpoint(), {
+        model: await this.model(), messages: titleRequest(session), effort: 'off', maxTokens: 256, attempts: 1,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]), onText: (delta) => (reply += delta),
+      });
+      const title = cleanTitle(reply);
+      // The conversation may have been renamed, deleted or replaced by a synced copy meanwhile.
+      if (!title || session.renamed || this.deps.store.get(id) !== session) return;
+      session.titled = asked;
+      session.title = title;
+      this.deps.store.touch(session);
+      this.deps.emit({ type: 'session', session: summarize(session) });
+    } catch {
+      // The name is a convenience.
+    } finally {
+      this.naming.delete(id);
     }
   }
 
@@ -219,7 +266,7 @@ export class Runner {
       if (session.usedTokens > settings.contextWindow * COMPACT_AT) await this.summarise(session, signal);
       const message: AssistantMessage = { id: randomUUID(), role: 'assistant', ts: Date.now(), text: '', model };
       session.messages.push(message);
-      const wire: WireMessage[] = [{ role: 'system', content: await systemPrompt(session, settings, skills) }, ...toWire(session)];
+      const wire: WireMessage[] = [{ role: 'system', content: await systemPrompt(session, settings, skills, this.deps.memory.for(session.project)) }, ...toWire(session)];
       try {
         const result = await this.stream(session, message, wire, signal);
         session.usedTokens = result.usedTokens || estimateTokens(wire) + Math.ceil(message.text.length / 3);
@@ -263,8 +310,11 @@ export class Runner {
     const request: ChatRequest = {
       model: message.model,
       messages: wire,
-      tools: [...toolSchemas((name) => (name !== 'WebSearch' || !!this.deps.search) && (!!session.project || CHAT_TOOLS.includes(name))), ...mcp.toolSchemas()],
-      thinking: settings().thinking,
+      tools: [
+        ...toolSchemas((name) => (name !== 'WebSearch' || !!this.deps.search) && (settings().memory || !MEMORY_TOOLS.includes(name)) && (!!session.project || CHAT_TOOLS.includes(name))),
+        ...mcp.toolSchemas(),
+      ],
+      effort: settings().effort,
       maxTokens: settings().maxTokens,
       signal,
       onText: (delta) => {
@@ -288,7 +338,30 @@ export class Runner {
 
   private context(session: Session, signal: AbortSignal, onOutput?: (text: string) => void): ToolContext {
     const live = this.of(session.id);
+    const { memory } = this.deps;
+    const requireMemory = () => {
+      if (!this.deps.settings().memory) throw new Error('The user has turned memory off.');
+    };
+    const web = session.messages.flatMap((m) => (m.role === 'assistant' ? (m.tools ?? []) : [])).filter((t) => t.status === 'done' && /^(WebFetch|WebSearch|mcp__.*)$/.test(t.name));
     return {
+      external: web.length > 0,
+      isKnown: (url) => session.messages.some((m) => m.role === 'user' && m.text.includes(url))
+        || web.some((t) => !t.name.startsWith('mcp__') && t.output?.includes(url)),
+      remember: async (text, projectOnly) => {
+        requireMemory();
+        const { id } = await memory.save(text, { project: projectOnly ? session.project : undefined });
+        return `Saved as ${id}.`;
+      },
+      forget: async (id) => {
+        requireMemory();
+        if (!memory.for(session.project).some((m) => m.id === id)) throw new Error(`There is no memory ${id}.`);
+        await memory.remove(id);
+        return 'Removed.';
+      },
+      pastChats: (query) => {
+        requireMemory();
+        return this.deps.store.recall(session, query);
+      },
       root: session.project ?? '',
       signal,
       seen: live.seen,
@@ -321,6 +394,7 @@ export class Runner {
     const status = await this.deps.sandbox.status();
     if (status.kind === 'none') return { uncontained: `This will run without a sandbox. ${status.detail}`, options: open };
     return {
+      contained: true,
       options: async () => {
         const problem = await this.deps.sandbox.prepare(root);
         if (problem) throw new Error(`${problem} Set unsandboxed to ask the user to run it without one.`);
@@ -427,7 +501,7 @@ export class Runner {
       if (last) messages.push({ role: 'user', content: 'Stop investigating and report what you have found.' });
       const { toolCalls } = await chat(this.deps.endpoint(), {
         model: await this.model(), messages, tools: last ? undefined : toolSchemas((name) => RESEARCH_TOOLS.includes(name)),
-        thinking: false, maxTokens: this.deps.settings().maxTokens, signal, onText: (delta) => (text += delta),
+        effort: 'off', maxTokens: this.deps.settings().maxTokens, signal, onText: (delta) => (text += delta),
         onWait: (seconds, reason) => this.setState(session.id, 'running', `${reason}. Retrying in ${Math.ceil(seconds)}s`),
       });
       if (!toolCalls.length || last) return text || 'The helper found nothing to report.';
@@ -468,7 +542,7 @@ export class Runner {
         ...toWire({ ...session, messages: upTo }),
         { role: 'user', content: COMPACT_PROMPT },
       ],
-      thinking: false, maxTokens: 8_192, signal, onText: (delta) => (summary += delta),
+      effort: 'off', maxTokens: 8_192, signal, onText: (delta) => (summary += delta),
     });
     if (!summary.trim()) throw new ApiError('The model returned an empty summary.', 0);
     session.compaction = { summary, throughId: covered.id };

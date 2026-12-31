@@ -1,18 +1,29 @@
 import { ArrowUp, Brain, Paperclip, Square, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Attachment, CommandInfo, Mode } from '../../../shared/types.ts';
+import { CHAT_MODES, EFFORT_NAMES, MODE_NAMES, type Attachment, type CommandInfo, type Effort, type Mode } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
 import { attempt, get, goHome, openProject, sendPrompt, set, setMode, toast, useApp } from '../state.ts';
 import { stopCurrent } from './SessionView.tsx';
 import { DictateButton } from './Voice.tsx';
 
-const MODES: Record<Mode, string> = { ask: 'Ask first', edits: 'Accept edits', plan: 'Plan', full: 'Full access' };
+const MODE_HELP: Record<Mode, string> = {
+  plan: 'Plan: works out what to do and changes nothing.',
+  ask: 'Manual: asks before each edit, command and web page.',
+  edits: 'Accept edits: edits project files, and asks before commands.',
+  auto: 'Auto: edits files and runs commands in the sandbox. Asks before anything that deletes, publishes, uses the network or leaves the project.',
+  full: 'Full access: does everything without asking.',
+};
+const setEffort = (effort: Effort) => api.saveSettings({ effort }).then((settings) => set({ settings }));
 const IMAGE = /^image\/(png|jpeg|webp|gif)$/;
 
 const BUILT_IN: (CommandInfo & { code?: boolean; run(): unknown })[] = [
   { name: 'clear', description: 'Start a new conversation', run: () => (get().session?.project ? openProject(get().session!.project) : goHome('chat')) },
   { name: 'compact', description: 'Summarise earlier messages to free up context', run: () => get().session && api.compact(get().session!.id) },
-  { name: 'plan', description: 'Switch to Plan mode', code: true, run: () => setMode('plan') },
+  ...(['plan', 'manual', 'auto'] as const).map((name) => ({
+    name, description: `Switch to ${MODE_NAMES[name === 'manual' ? 'ask' : name]} mode`, run: () => setMode(name === 'manual' ? 'ask' : name),
+  })),
+  { name: 'effort', description: 'Think more or less: Off, Low, Medium, High', run: () => document.querySelector<HTMLSelectElement>('#effort')?.focus() },
+  { name: 'memory', description: 'See and change what is remembered', run: () => set({ dialog: 'settings' }) },
   { name: 'diff', description: 'Show the files changed in this session', code: true, run: () => set({ panel: 'changes' }) },
   { name: 'terminal', description: 'Show or hide the terminal', run: () => set({ drawer: !get().drawer }) },
   { name: 'export', description: 'Save this conversation as Markdown', run: () => get().session && api.exportSession(get().session!.id) },
@@ -64,6 +75,9 @@ export function Composer() {
   const token = useRef({ start: 0, end: 0 });
   const request = useRef(0);
   const code = session?.kind === 'code';
+  const nextMode = useApp((s) => s.nextMode);
+  const mode = session?.mode ?? nextMode;
+  const modes = (Object.keys(MODE_NAMES) as Mode[]).filter((m) => code || CHAT_MODES.includes(m) || m === mode);
   const busy = !!run && run.state !== 'idle';
 
   useLayoutEffect(() => {
@@ -153,10 +167,10 @@ export function Composer() {
       submit();
     } else if (event.key === 'Escape' && busy) {
       stopCurrent();
-    } else if (event.key === 'Tab' && event.shiftKey && code) {
+    } else if (event.key === 'Tab' && event.shiftKey) {
       event.preventDefault();
-      const order: Mode[] = ['ask', 'edits', 'plan'];
-      void attempt(setMode(order[(order.indexOf(session!.mode) + 1) % order.length]));
+      const order: Mode[] = modes.filter((m) => m !== 'full');
+      void attempt(setMode(order[(order.indexOf(mode) + 1) % order.length]));
     }
   }
 
@@ -200,15 +214,15 @@ export function Composer() {
         <button className="icon" title="Attach files" aria-label="Attach files" onClick={() => picker.current?.click()}><Paperclip size={16} /></button>
         <DictateButton />
         <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ''; }} />
-        {code && (
-          <select aria-label="Permission mode" data-mode={session.mode} value={session.mode} onChange={(e) => void attempt(setMode(e.target.value as Mode))}>
-            {Object.entries(MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <select aria-label="Mode" title={MODE_HELP[mode]} data-mode={mode} value={mode} onChange={(e) => void attempt(setMode(e.target.value as Mode))}>
+          {modes.map((m) => <option key={m} value={m}>{MODE_NAMES[m]}</option>)}
+        </select>
+        <label className="effort" title="How long the model thinks before answering. More is slower, but better on hard problems.">
+          <Brain size={15} /> <span>Effort</span>
+          <select id="effort" aria-label="Effort" value={settings.effort} onChange={(e) => void attempt(setEffort(e.target.value as Effort))}>
+            {Object.entries(EFFORT_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
-        )}
-        <button
-          className="toggle" aria-pressed={settings.thinking} title="Reason before answering. Slower, but better on hard problems."
-          onClick={() => void attempt(api.saveSettings({ thinking: !settings.thinking }).then((next) => set({ settings: next })))}
-        ><Brain size={15} /> Thinking</button>
+        </label>
         <span className="spacer" />
         {used > 0 && <span className="quiet" title={`${session!.usedTokens.toLocaleString()} of ${settings.contextWindow.toLocaleString()} tokens`}>{used}% context</span>}
         <button className="link quiet model" onClick={() => set({ dialog: 'settings' })}>{model}</button>

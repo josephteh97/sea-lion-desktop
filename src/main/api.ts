@@ -37,7 +37,7 @@ const attachment = z.object({
   kind: z.enum(['image', 'text']),
   data: z.string().max(15_000_000),
 }).refine((a) => a.kind === 'text' || /^data:image\/(png|jpeg|webp|gif);base64,/.test(a.data), 'Unsupported image type.');
-const mode = z.enum(['ask', 'edits', 'plan', 'full']);
+const mode = z.enum(['plan', 'ask', 'edits', 'auto', 'full']);
 const decision = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['once', 'session']) }),
   z.object({ action: z.literal('deny'), feedback: z.string().max(5_000).optional() }),
@@ -69,7 +69,7 @@ const settingsPatch = z.object({
   sandbox: z.boolean(), sandboxNetwork: z.boolean(), hooks: hookConfig,
   searchProvider: z.enum(['none', 'tavily', 'brave', 'searxng']), searchUrl: z.union([z.literal(''), z.url()]),
   voiceUrl: z.union([z.literal(''), z.url()]), voiceModel: z.string().max(200), syncFolder: z.string().max(4_096),
-  baseUrl: z.url(), model: z.string().min(1).max(300), thinking: z.boolean(), maxTokens: z.number(), contextWindow: z.number(),
+  baseUrl: z.url(), model: z.string().min(1).max(300), effort: z.enum(['off', 'low', 'medium', 'high']), autoTitle: z.boolean(), memory: z.boolean(), maxTokens: z.number(), contextWindow: z.number(),
   customInstructions: z.string().max(50_000), theme: z.enum(['system', 'light', 'dark']), shell: z.string().max(1_000),
   mcpServers: z.array(mcpServer).max(50).refine((l) => new Set(l.map((s) => s.name)).size === l.length, 'Server names must be unique.'),
 }).partial();
@@ -99,6 +99,7 @@ export function createApi(services: Services): Api {
       if (view.theme !== before.theme) desktop.applyTheme(view.theme);
       if (patch.mcpServers) void core.syncServers();
       if (before.sandbox && !view.sandbox) await core.sandbox.release();
+      core.emit({ type: 'settings' });
       if (view.syncFolder !== before.syncFolder) await core.startSync();
       return view;
     },
@@ -132,8 +133,10 @@ export function createApi(services: Services): Api {
     },
     async updateSession(sessionId, patch) {
       const session = store.get(sessionId);
-      Object.assign(session, z.object({ title: z.string().trim().min(1).max(200), pinned: z.boolean(), mode }).partial().parse(patch));
+      const change = z.object({ title: z.string().trim().min(1).max(200), pinned: z.boolean(), mode }).partial().parse(patch);
+      Object.assign(session, change, change.title ? { renamed: true } : {});
       store.touch(session);
+      runner.announce(session);
       await store.flush(session.id);
     },
     async deleteSession(sessionId) {
@@ -156,6 +159,10 @@ export function createApi(services: Services): Api {
     respond: async (approvalId, answer) => runner.respond(id.parse(approvalId), decision.parse(answer)),
     previewRewind: (sessionId, messageId) => runner.previewRewind(sessionId, id.parse(messageId)),
     rewind: (sessionId, messageId, restore) => runner.rewind(sessionId, id.parse(messageId), z.boolean().parse(restore)),
+
+    listMemory: async () => core.memory.list(),
+    saveMemory: (text, entry) => core.memory.save(z.string().max(5_000).parse(text), { id: id.nullish().parse(entry) ?? undefined }),
+    removeMemory: (entry) => core.memory.remove(id.parse(entry)),
 
     pickFolder: () => desktop.pickFolder(),
     async findFiles(sessionId, query) {

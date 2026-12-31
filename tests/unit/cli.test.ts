@@ -81,7 +81,14 @@ describe('terminal client', () => {
     await t.after('> ', '/mode full');
     await t.after('Type yes to confirm: ', 'y');
     await t.after('> ', '/mode');
-    await t.after('Mode: ask');
+    await t.after('Mode: manual');
+    await t.after('> ', '/auto');
+    await t.after('auto > ', '/effort low');
+    await t.after('Effort: low');
+    await t.after('auto > ', '/mode nonsense');
+    await t.after('There is no mode "nonsense"');
+    await t.after('auto > ', '/memory add Prefers tabs');
+    await t.after('Prefers tabs');
     await t.after('> ', '/exit');
     await t.done;
   });

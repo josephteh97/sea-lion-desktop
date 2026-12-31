@@ -2,7 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Mode } from '../../shared/types.ts';
 
-export type Category = 'free' | 'read' | 'edit' | 'exec' | 'net' | 'mcp';
+export type Category = 'free' | 'memory' | 'read' | 'edit' | 'exec' | 'net' | 'mcp';
 
 export interface Target {
   /** Real path with links resolved; all file access goes through this. */
@@ -59,6 +59,10 @@ export interface Request {
   subject?: string;
   /** Set when a command would run without the sandbox the user asked for, with the reason. */
   uncontained?: string;
+  /** The command will run inside the sandbox. */
+  contained?: boolean;
+  /** The address came from the user or an earlier web result, not from the model. */
+  known?: boolean;
 }
 
 export interface Verdict {
@@ -71,6 +75,19 @@ export interface Verdict {
 
 const PLAN_DENIAL =
   'Refused: the session is in Plan mode, so nothing may be changed or run. Keep investigating with read-only tools, then present a plan and ask the user to switch modes.';
+
+/**
+ * Commands that still ask in Auto mode. This catches ordinary mistakes; it cannot catch a command
+ * written to hide what it does, which is what the sandbox is for.
+ */
+const RISKY: [RegExp, string][] = [
+  [/\.(?:git|sealion)(?![\w-])/i, 'This touches files that can cause other programs to run code.'],
+  [/\bgit\b[^|;&\n]*\s(?:push|clean|reset|restore|checkout|switch|rebase|filter-branch|config|remote|branch\s+-\w*d|stash\s+(?:drop|clear))\b/i, 'This can publish or discard work in git.'],
+  [/\b(?:rm|rmdir|rd|del|erase|remove-item|shred|clear-content|truncate|unlink|mkfs|dd|rimraf)\b|\s-delete\b/i, 'This can delete files.'],
+  [/\b(?:curl|wget|ssh|scp|sftp|rsync|ftp|nc|ncat|telnet|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin|certutil)\b/i, 'This uses the network.'],
+  [/\b(?:publish|deploy|gh|glab|aws|az|gcloud|kubectl|helm|terraform|vercel|netlify|docker|podman)\b/i, 'This can change things outside your computer or the project.'],
+  [/\b(?:sudo|doas|su|runas|icacls|takeown|chmod|chown|reg|schtasks|crontab|systemctl)\b/i, 'This changes permissions or system settings.'],
+];
 
 export function decide(mode: Mode, request: Request, rules: ReadonlySet<string>): Verdict {
   const { category, target, subject } = request;
@@ -85,6 +102,9 @@ export function decide(mode: Mode, request: Request, rules: ReadonlySet<string>)
     return askUnlessRemembered(`uncontained:${subject}`, 'Allow this exact command without the sandbox this session', request.uncontained);
   }
   if (category === 'free' || mode === 'full') return { action: 'allow' };
+  if (category === 'memory') {
+    return { action: 'ask', reason: 'This conversation includes text from the web or an MCP server, which could be trying to plant a false memory.' };
+  }
 
   if (target?.outside) {
     return askUnlessRemembered(
@@ -96,11 +116,15 @@ export function decide(mode: Mode, request: Request, rules: ReadonlySet<string>)
       return { action: 'allow' };
     case 'edit':
       if (target?.sensitive) return { action: 'ask', reason: 'Files here can cause other programs to run code.' };
-      if (mode === 'edits') return { action: 'allow' };
+      if (mode === 'edits' || mode === 'auto') return { action: 'allow' };
       return askUnlessRemembered('edit:project', 'Allow all project edits this session');
-    case 'exec':
-      return askUnlessRemembered(`exec:${subject}`, 'Allow this exact command this session');
+    case 'exec': {
+      const risk = mode === 'auto' ? (RISKY.find(([pattern]) => pattern.test(subject ?? ''))?.[1] ?? (request.contained ? undefined : 'The sandbox is turned off.')) : undefined;
+      if (mode === 'auto' && !risk) return { action: 'allow' };
+      return askUnlessRemembered(`exec:${subject}`, 'Allow this exact command this session', risk);
+    }
     case 'net':
+      if (mode === 'auto' && request.known) return { action: 'allow' };
       return askUnlessRemembered(`net:${subject}`, `Allow ${subject} this session`);
     case 'mcp':
       return askUnlessRemembered(`mcp:${subject}`, 'Allow this tool this session');

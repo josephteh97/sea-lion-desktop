@@ -24,11 +24,15 @@ interface State {
   toast: string | null;
   /** The sidebar is a drawer on narrow screens. */
   menu: boolean;
+  /** Mode for a chat that has not started yet. */
+  nextMode: Mode;
+  /** Changes whenever the saved memories do. */
+  memoryVersion: number;
 }
 
 let state: State = {
   settings: null, view: 'chat', sessions: [], query: '', session: null, run: {}, approvals: [], mcp: [],
-  panel: null, openFile: null, preview: null, drawer: false, dialog: null, rewindTo: null, draft: '', toast: null, menu: false,
+  panel: null, openFile: null, preview: null, drawer: false, dialog: null, rewindTo: null, draft: '', toast: null, menu: false, nextMode: 'ask', memoryVersion: 0,
 };
 const listeners = new Set<() => void>();
 
@@ -96,6 +100,12 @@ export function start(): void {
         void attempt(refreshSessions());
         if (session && (event.sessionId === session.id || event.sessionId === '*')) void reload(session.id);
         break;
+      case 'settings':
+        void attempt(api.getSettings().then((settings) => set({ settings })));
+        break;
+      case 'memory':
+        set({ memoryVersion: state.memoryVersion + 1 });
+        break;
       case 'mcp':
         set({ mcp: event.servers });
         break;
@@ -137,15 +147,18 @@ export async function openProject(folder?: string): Promise<void> {
 export async function sendPrompt(text: string, attachments: Attachment[]): Promise<void> {
   let { session } = state;
   if (!session) {
-    session = await api.createSession('chat');
-    set({ session });
+    const mode = state.nextMode;
+    session = { ...(await api.createSession('chat')), mode };
+    if (mode !== 'ask') await api.updateSession(session.id, { mode });
+    // Planning is for one conversation; Auto stays chosen.
+    set({ session, nextMode: mode === 'plan' ? 'ask' : mode });
   }
   await api.send(session.id, text, attachments);
 }
 
 export async function setMode(mode: Mode): Promise<void> {
   const { session } = state;
-  if (!session) return;
+  if (!session) return set({ nextMode: mode });
   if (mode === 'full' && !confirm('Give full access?\n\nThe agent will edit files and run commands on this computer without asking, including outside the project folder. Use it only for projects and instructions you trust.')) return;
   await api.updateSession(session.id, { mode });
   if (state.session?.id === session.id) set({ session: { ...state.session, mode } });

@@ -1,3 +1,5 @@
+import type { Effort } from '../shared/types.ts';
+
 export interface WireToolCall {
   id: string;
   type: 'function';
@@ -30,7 +32,9 @@ export interface ChatRequest {
   model: string;
   messages: WireMessage[];
   tools?: WireTool[];
-  thinking: boolean;
+  effort: Effort;
+  /** Tries before giving up on a passing failure. */
+  attempts?: number;
   maxTokens: number;
   signal: AbortSignal;
   onText?(delta: string): void;
@@ -54,6 +58,20 @@ const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 529]);
 const MAX_ATTEMPTS = 6;
 /** Reasoning models can sit silent for a while before the first token. */
 const IDLE_MS = 5 * 60_000;
+
+/** Tokens of thinking allowed. High is left to the model. */
+const THINKING_BUDGET: Partial<Record<Effort, number>> = { low: 2_048, medium: 8_192 };
+/** Servers and models that turned down the budget fields, which not every server knows. */
+const withoutBudget = new Set<string>();
+const budgetKey = (endpoint: Endpoint, request: ChatRequest) => `${endpoint.baseUrl} ${request.model}`;
+
+function effortFields({ effort, maxTokens }: ChatRequest, budget: boolean): object {
+  // The model thinks by default, so High needs nothing. This keeps requests valid on endpoints
+  // that do not know these parameters.
+  if (effort === 'off') return { chat_template_kwargs: { enable_thinking: false } };
+  const limit = THINKING_BUDGET[effort];
+  return limit && budget ? { reasoning_effort: effort, thinking_token_budget: Math.min(limit, Math.floor(maxTokens / 2)) } : {};
+}
 
 const url = (endpoint: Endpoint, path: string) => endpoint.baseUrl.replace(/\/+$/, '') + path;
 
@@ -147,7 +165,7 @@ export async function* sseData(body: ReadableStream<Uint8Array>, idleMs = IDLE_M
   }
 }
 
-async function attempt(endpoint: Endpoint, request: ChatRequest, onStart: () => void): Promise<ChatResult> {
+async function attempt(endpoint: Endpoint, request: ChatRequest, budget: boolean, onStart: () => void): Promise<ChatResult> {
   const response = await endpoint.fetch(url(endpoint, '/chat/completions'), {
     method: 'POST',
     headers: headers(endpoint),
@@ -159,9 +177,7 @@ async function attempt(endpoint: Endpoint, request: ChatRequest, onStart: () => 
       stream_options: { include_usage: true },
       max_completion_tokens: request.maxTokens,
       ...(request.tools?.length ? { tools: request.tools, tool_choice: 'auto' } : {}),
-      // The model thinks by default, so only the off switch needs to be sent. This keeps
-      // requests valid on endpoints that do not know the parameter.
-      ...(request.thinking ? {} : { chat_template_kwargs: { enable_thinking: false } }),
+      ...effortFields(request, budget),
     }),
   });
   if (!response.ok) throw await toError(response);
@@ -213,15 +229,27 @@ async function attempt(endpoint: Endpoint, request: ChatRequest, onStart: () => 
 
 /** Streams one completion, retrying transient failures that happen before any output. */
 export async function chat(endpoint: Endpoint, request: ChatRequest): Promise<ChatResult> {
+  const key = budgetKey(endpoint, request);
+  let budget = !!THINKING_BUDGET[request.effort] && !withoutBudget.has(key);
+  let rejected = false;
   for (let tries = 1; ; tries++) {
     let started = false;
     try {
-      return await attempt(endpoint, request, () => (started = true));
+      const result = await attempt(endpoint, request, budget, () => (started = true));
+      // Only now is it clear that the budget was the problem, not something else in the request.
+      if (rejected) withoutBudget.add(key);
+      return result;
     } catch (error) {
       request.signal.throwIfAborted();
       const status = error instanceof ApiError ? error.status : 0;
+      if (budget && !started && (status === 400 || status === 422)) {
+        budget = false;
+        rejected = true;
+        tries--;
+        continue;
+      }
       const retryable = !(error instanceof ApiError) || RETRYABLE.has(status);
-      if (started || !retryable || tries >= MAX_ATTEMPTS) {
+      if (started || !retryable || tries >= (request.attempts ?? MAX_ATTEMPTS)) {
         if (error instanceof ApiError) throw error;
         const cause = (error as { cause?: Error }).cause?.message;
         throw new ApiError(`Could not reach the API: ${cause ?? (error as Error).message}`, 0);

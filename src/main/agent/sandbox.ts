@@ -114,6 +114,11 @@ export class Sandbox {
       await run('icacls.exe', [root, '/grant', `${os.userInfo().username}:(OI)(CI)F`, '/Q']);
       labelled = await run('icacls.exe', [root, '/setintegritylevel', '(OI)(CI)L', '/Q']);
     }
+    // As on Linux, commands may not change what makes other programs run code.
+    for (const name of ['.git/hooks', '.git/config', '.sealion']) {
+      const file = path.join(root, name);
+      if (existsSync(file)) await run('icacls.exe', [file, '/setintegritylevel', statSync(file).isDirectory() ? '(OI)(CI)M' : 'M', '/Q']);
+    }
     if (!labelled.ok) return 'Windows did not allow this folder to be set up for the sandbox.';
     const roots = await this.labelled();
     if (!roots.includes(root)) await writeAtomic(this.labelFile, JSON.stringify([...roots, root]));

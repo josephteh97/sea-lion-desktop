@@ -5,12 +5,11 @@ import readline from 'node:readline';
 import { Writable } from 'node:stream';
 import { text as readAll } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
-import type { Mode } from '../shared/types.ts';
 import { createApi, webDesktop } from '../main/api.ts';
 import { createCore, type Core } from '../main/core.ts';
 import { RemoteServer } from '../main/remote.ts';
 import type { Vault } from '../main/settings.ts';
-import { Client, runOnce } from './client.ts';
+import { Client, parseEffort, parseMode, runOnce } from './client.ts';
 
 const USAGE = `sealion: a coding agent for the terminal, using SEA-LION
 
@@ -23,7 +22,8 @@ const USAGE = `sealion: a coding agent for the terminal, using SEA-LION
 Options
   -p, --print <prompt>   text on standard input is added to the prompt
   -c, --continue         continue the latest session in this folder
-      --mode <mode>      ask (default), edits, plan or full
+      --mode <mode>      manual (default), plan, edits, auto or full
+      --effort <level>   off, low, medium or high, from now on
       --model <id>       use another model from now on
       --port <port>      for serve (default 8722)
       --host <address>   for serve (default 127.0.0.1, this computer only)
@@ -96,15 +96,15 @@ async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      print: { type: 'string', short: 'p' }, continue: { type: 'boolean', short: 'c' }, mode: { type: 'string', default: 'ask' }, model: { type: 'string' },
+      print: { type: 'string', short: 'p' }, continue: { type: 'boolean', short: 'c' }, mode: { type: 'string', default: 'manual' }, effort: { type: 'string' }, model: { type: 'string' },
       host: { type: 'string', default: '127.0.0.1' }, port: { type: 'string', default: '8722' },
       help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
     },
   });
   if (values.help) return console.log(USAGE), 0;
   if (values.version) return console.log(__APP_VERSION__), 0;
-  if (!['ask', 'edits', 'plan', 'full'].includes(values.mode)) throw new Error(`There is no mode "${values.mode}".`);
-  const mode = values.mode as Mode;
+  const mode = parseMode(values.mode);
+  const effort = values.effort === undefined ? undefined : parseEffort(values.effort);
   const [command, extra] = positionals;
 
   const dir = dataDir();
@@ -118,6 +118,7 @@ async function main(): Promise<number> {
       console.log(`Saved in ${dir}, readable only by you.`);
       return 0;
     }
+    if (effort) await core.settings.save({ effort });
     if (values.model) await core.settings.save({ model: values.model });
     if (command === 'serve') {
       const port = Number(values.port);

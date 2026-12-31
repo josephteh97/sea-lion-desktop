@@ -21,6 +21,8 @@ export interface FakeApi {
 /** A small stand-in for the SEA-LION API that answers with scripted replies. */
 export async function startFakeApi(
   script: Reply[] | ((body: any, index: number) => Reply), models = ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus'],
+  /** Answers requests for a conversation's name. */
+  titles?: (body: any) => string,
 ): Promise<FakeApi> {
   const requests: any[] = [];
   const server = http.createServer(async (request, response) => {
@@ -32,7 +34,7 @@ export async function startFakeApi(
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     const index = requests.push(body) - 1;
-    const reply = typeof script === 'function' ? script(body, index) : (script[index] ?? { text: 'done' });
+    const reply = /^You name conversations/.test(body.messages[0].content) && titles ? { text: titles(body) } : typeof script === 'function' ? script(body, index) : (script[index] ?? { text: 'done' });
     if (reply.status) {
       response.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
       return void response.end(JSON.stringify({ error: { message: 'scripted failure' } }));

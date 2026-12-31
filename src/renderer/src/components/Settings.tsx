@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { ConnectionResult, HookConfig, McpServerConfig, SandboxStatus, SecretName, Settings } from '../../../shared/types.ts';
+import { EFFORT_NAMES, type ConnectionResult, HookConfig, McpServerConfig, SandboxStatus, SecretName, Settings } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
 import { attempt, set, useApp } from '../state.ts';
 import { Dialog } from './Dialogs.tsx';
 import { Plugins, Remote, SyncState } from './Extensions.tsx';
+import { MemoryList } from './Memory.tsx';
 
 type McpFile = Record<string, Omit<McpServerConfig, 'name' | 'enabled'> & { disabled?: boolean }>;
 
@@ -31,7 +32,7 @@ const STORAGE = {
   memory: 'This system has no secure storage, so keys are forgotten when you close the app.',
 };
 const FIELDS = [
-  'baseUrl', 'model', 'thinking', 'maxTokens', 'contextWindow', 'customInstructions', 'theme', 'sandbox', 'sandboxNetwork',
+  'baseUrl', 'model', 'effort', 'autoTitle', 'memory', 'maxTokens', 'contextWindow', 'customInstructions', 'theme', 'sandbox', 'sandboxNetwork',
   'searchProvider', 'searchUrl', 'voiceUrl', 'voiceModel', 'syncFolder',
 ] as const satisfies readonly (keyof Settings)[];
 
@@ -125,12 +126,24 @@ export function SettingsDialog() {
         )}
 
         <h2>Answers</h2>
-        <label className="inline"><input type="checkbox" checked={form.thinking} onChange={(e) => change('thinking', e.target.checked)} /> Reason before answering</label>
+        <label>Effort
+          <select value={form.effort} onChange={(e) => change('effort', e.target.value as Settings['effort'])}>
+            {Object.entries(EFFORT_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <p className="hint">How long the model thinks before it answers. Off is fastest. Low and Medium are requests that some servers follow only loosely.</p>
         <div className="pair">
           <label>Output limit (tokens) <input type="number" min={256} max={131072} value={form.maxTokens} onChange={(e) => change('maxTokens', e.target.valueAsNumber || 0)} /></label>
           <label>Context window (tokens) <input type="number" min={8192} max={1048576} value={form.contextWindow} onChange={(e) => change('contextWindow', e.target.valueAsNumber || 0)} /></label>
         </div>
         <label>Your instructions <textarea rows={3} value={form.customInstructions} onChange={(e) => change('customInstructions', e.target.value)} placeholder="Included in every conversation" /></label>
+
+        <h2>Conversations and memory</h2>
+        <label className="inline"><input type="checkbox" checked={form.autoTitle} onChange={(e) => change('autoTitle', e.target.checked)} /> Name conversations by topic</label>
+        <p className="hint">Uses a small extra request after the first answer and then every five messages. Names you type yourself are kept.</p>
+        <label className="inline"><input type="checkbox" checked={form.memory} onChange={(e) => change('memory', e.target.checked)} /> Remember things between conversations</label>
+        <p className="hint">These are sent to the model with every conversation. The agent can add to them, and can look up your earlier conversations.</p>
+        <MemoryList />
 
         <h2>Appearance</h2>
         <label>Theme
@@ -141,6 +154,7 @@ export function SettingsDialog() {
 
         <h2>Command sandbox</h2>
         <label className="inline"><input type="checkbox" checked={form.sandbox} onChange={(e) => change('sandbox', e.target.checked)} /> Run the agent’s commands in a sandbox</label>
+        {form.sandbox && sandbox && sandbox.kind !== 'none' && <p className="hint">Using {sandbox.kind === 'bubblewrap' ? 'bubblewrap, built on Linux namespaces' : 'a Windows low-integrity process'}. Docker is not needed.</p>}
         {form.sandbox && sandbox && <p className={sandbox.kind === 'none' ? 'warning' : 'hint'}>{sandbox.detail}{sandbox.kind === 'none' && ' You will be asked before every command.'}</p>}
         {form.sandbox && sandbox?.kind === 'low-integrity' && <p className="hint">Windows marks each project folder as writable for restricted programs. Turning the sandbox off removes the mark.</p>}
         {form.sandbox && sandbox?.kind === 'bubblewrap' && (

@@ -43,6 +43,23 @@ describe('sync', () => {
     expect(titles(a)).toEqual([]);
   });
 
+  it('merges memory in both directions, including changes and deletions', async () => {
+    const folder = await tempDir();
+    const [a, b] = [await device(folder), await device(folder)];
+    const [one] = [await a.memory.save('Lives in Medan'), await b.memory.save('Prefers tabs')];
+    const settle = async () => { for (const core of [a, b, a]) await core.sync.now(); };
+    const texts = (core: Core) => core.memory.list().map((m) => m.text).sort();
+    await settle();
+    expect([texts(a), texts(b)]).toEqual([['Lives in Medan', 'Prefers tabs'], ['Lives in Medan', 'Prefers tabs']]);
+    await b.memory.save('Lives in Jakarta', { id: one.id });
+    await settle();
+    expect(texts(a)).toEqual(['Lives in Jakarta', 'Prefers tabs']);
+    await a.memory.remove(one.id);
+    await settle();
+    expect([texts(a), texts(b)]).toEqual([['Prefers tabs'], ['Prefers tabs']]);
+    for (const name of await readdir(folder)) expect((await readFile(path.join(folder, name))).toString('latin1')).not.toContain('Prefers');
+  });
+
   it('keeps both versions after a conflict', async () => {
     const folder = await tempDir();
     const [a, b] = [await device(folder), await device(folder)];

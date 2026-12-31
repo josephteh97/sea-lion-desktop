@@ -13,6 +13,7 @@ import { onCleanup, tempDir, until } from './helpers.ts';
 const context = (root: string): ToolContext => ({
   root, signal: new AbortController().signal, seen: new Map(), background: new Map(),
   saveSnapshot: async () => {}, setTodos: () => {}, research: async () => '', search: async () => '', skill: async () => '',
+  remember: async () => '', forget: async () => '', pastChats: () => '', external: false, isKnown: () => false,
   contain: async () => ({ options: async () => ({}) }),
 });
 const use = async (name: string, args: unknown, ctx: ToolContext) => (await planTool(name, JSON.stringify(args), ctx)).run(ctx);

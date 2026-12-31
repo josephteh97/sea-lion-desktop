@@ -176,7 +176,7 @@ describe('services', () => {
 
   it('offers search only when it is set up', async () => {
     const api = await fakeApi([{ text: 'a' }, { text: 'b' }]);
-    const core = await testCore({ baseUrl: api.baseUrl, searchProvider: 'tavily' });
+    const core = await testCore({ baseUrl: api.baseUrl, searchProvider: 'tavily', memory: false });
     const chat = core.store.create('chat');
     const say = async () => {
       const idle = new Promise<void>((resolve) => {

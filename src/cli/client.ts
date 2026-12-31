@@ -1,6 +1,6 @@
 import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import type { AppEvent, Approval, AssistantMessage, Mode, Session, ToolRun } from '../shared/types.ts';
+import { EFFORT_NAMES, type AppEvent, type Approval, type AssistantMessage, type Effort, type Mode, type Session, type ToolRun } from '../shared/types.ts';
 import { commandDir, listCommands } from '../main/agent/project.ts';
 import type { Core } from '../main/core.ts';
 
@@ -12,10 +12,29 @@ export function plain(text: string): string {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
 }
 
-const MODES: Mode[] = ['ask', 'edits', 'plan', 'full'];
+/** What people type for each mode. */
+const MODES: Record<string, Mode> = { plan: 'plan', manual: 'ask', edits: 'edits', auto: 'auto', full: 'full' };
+export const MODE_LIST = Object.keys(MODES).join(', ');
+const modeWord = (mode: Mode) => (mode === 'ask' ? 'manual' : mode);
+export const EFFORTS = Object.keys(EFFORT_NAMES) as Effort[];
+
+export function parseMode(word: string): Mode {
+  const mode = MODES[word === 'ask' ? 'manual' : word];
+  if (!mode) throw new Error(`There is no mode "${plain(word)}". Choose from ${MODE_LIST}.`);
+  return mode;
+}
+export function parseEffort(word: string): Effort {
+  const effort = EFFORTS.find((e) => e === word);
+  if (!effort) throw new Error(`There is no effort "${plain(word)}". Choose from ${EFFORTS.join(', ')}.`);
+  return effort;
+}
 const HELP = `Commands
-  /mode [ask|edits|plan|full]  show or change what needs approval
   /plan        plan without changing anything
+  /manual      ask before each edit and command
+  /auto        edit files and run sandboxed commands, asking only for risky ones
+  /mode [plan|manual|edits|auto|full]  show or change the mode
+  /effort [off|low|medium|high]  show or change how long the model thinks
+  /memory      show what is remembered (/memory add <text>, /memory forget <id>)
   /diff        show the files changed in this session
   /rewind      undo the last message and the file edits after it
   /compact     summarise earlier messages to free up space
@@ -204,7 +223,7 @@ export class Client {
     while (!this.closed) {
       let text = '';
       for (;;) {
-        const line = await this.ask(text ? '… ' : `${this.session.mode === 'ask' ? '' : `${this.session.mode} `}> `);
+        const line = await this.ask(text ? '… ' : `${this.session.mode === 'ask' ? '' : `${modeWord(this.session.mode)} `}> `);
         if (line === null) break;
         text += line;
         if (!text.endsWith('\\')) break;
@@ -248,12 +267,44 @@ export class Client {
         this.session = this.fresh(this.session.mode === 'full' ? 'ask' : this.session.mode);
         this.line(this.dim('New session'));
         return true;
+      case '/effort':
+        try {
+          if (argument) await settings.save({ effort: parseEffort(argument) });
+          this.line(`Effort: ${settings.get().effort}. Choose from ${EFFORTS.join(', ')}.`);
+        } catch (error) {
+          this.line((error as Error).message);
+        }
+        return true;
+      case '/memory': {
+        const { memory } = this.core;
+        const detail = rest.slice(1).join(' ');
+        try {
+          if (rest[0] === 'add') await memory.save(detail);
+          else if (rest[0] === 'forget') await memory.remove(detail);
+        } catch (error) {
+          this.line(plain((error as Error).message));
+          return true;
+        }
+        const entries = memory.for(this.root);
+        if (!settings.get().memory) this.line('Memory is turned off.');
+        if (!entries.length) this.line('Nothing is remembered yet.');
+        for (const entry of entries) this.line(`${plain(entry.id)}  ${plain(entry.text)}${entry.project ? this.dim(' (this project)') : ''}`);
+        return true;
+      }
       case '/plan':
+      case '/manual':
+      case '/auto':
       case '/mode': {
-        const mode = name === '/plan' ? 'plan' : (argument as Mode);
-        if (!argument && name === '/mode') this.line(`Mode: ${this.session.mode}. Choose from ${MODES.join(', ')}.`);
-        else if (!MODES.includes(mode)) this.line(`There is no mode "${plain(argument)}".`);
+        const word = name === '/mode' ? argument : name.slice(1);
+        if (!word) this.line(`Mode: ${modeWord(this.session.mode)}. Choose from ${MODE_LIST}.`);
         else {
+          let mode: Mode;
+          try {
+            mode = parseMode(word);
+          } catch (error) {
+            this.line((error as Error).message);
+            return true;
+          }
           if (mode === 'full') {
             const reply = await this.ask('The agent will edit files and run commands without asking. Type yes to confirm: ');
             if (reply?.trim().toLowerCase() !== 'yes') return true;
@@ -330,6 +381,7 @@ function summary(tool: ToolRun): string {
 
 /** Runs one prompt without interaction. Anything that would need approval is refused. */
 export async function runOnce(core: Core, root: string, prompt: string, mode: Mode, output: Writable, session?: Session): Promise<number> {
+  core.runner.names = false;
   const target = session ?? core.store.create('code', root);
   target.mode = mode;
   const done = new Promise<void>((resolve) => {

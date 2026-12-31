@@ -8,16 +8,29 @@ This is an independent project. It is not made or endorsed by AI Singapore, Anth
 
 ## What it does
 
-**Chat.** Streaming answers with visible reasoning, image and text attachments, Markdown and code highlighting, live previews of HTML and SVG, and searchable local history.
+**Chat.** Streaming answers with visible reasoning, image and text attachments, Markdown and code highlighting, live previews of HTML and SVG, and searchable local history. Conversations are named by topic, and the name follows the topic as it changes.
 
 **Code.** Open a folder and the agent reads, searches, edits and runs commands in it.
-- Four permission modes: Ask first, Accept edits, Plan, Full access
 - A diff for every edit, a list of all changes, and rewind to before any message
 - `@file` mentions, slash commands, project instructions in `SEALION.md` (or `AGENTS.md`, `CLAUDE.md`)
 - Commands run in a sandbox
 - Task lists, background commands, a read-only research helper, web search and fetching
 - MCP servers, hooks, skills and plugins
 - Automatic summaries when the context window fills up
+
+**Modes.** Choose one next to the message box, in Chat and in Code, or press Shift+Tab.
+
+| Mode | What the agent may do |
+|---|---|
+| Plan | Works out what to do and changes nothing. Then one click carries the plan out |
+| Manual | Asks before each edit, command and web page |
+| Auto | Edits project files and runs sandboxed commands. Asks before anything that deletes, publishes, uses the network or leaves the project |
+| Accept edits (Code) | Edits project files, asks before commands |
+| Full access (Code) | Everything, without asking |
+
+**Effort.** Off, Low, Medium or High: how long the model thinks before it answers. The SEA-LION API documents only on and off. For Low and Medium the app also asks for a thinking limit, which the server may follow only loosely.
+
+**Memory.** The agent remembers lasting facts and preferences, and can look up your earlier conversations. See, edit or turn it off in Settings.
 
 **Terminal.** Tabs running your own shells, with one click to add output to your message.
 
@@ -36,7 +49,7 @@ The app looks for the 397B model in the list your key can use, because its publi
 For Linux machines without a desktop. It also runs on Windows. Needs Node.js 22.20 or newer; install `bubblewrap` for the sandbox.
 
 ```sh
-npm install -g ./sea-lion-cli-0.1.0.tgz
+npm install -g ./sea-lion-cli-0.2.0.tgz
 sealion login
 cd my-project && sealion
 ```
@@ -48,6 +61,7 @@ The package is on the Releases page, or build it with `npm run package:cli`.
 | `sealion` | Work on the project in this folder. `/help` lists commands |
 | `sealion -c` | Continue the latest session here |
 | `sealion -p "fix the failing test" --mode edits` | Run one prompt, for scripts. Anything needing approval is refused |
+| `sealion --mode auto --effort low` | Choose a mode and effort. Inside, use `/plan`, `/manual`, `/auto`, `/effort` and `/memory` |
 | `sealion serve` | Serve the full interface to a browser |
 
 ## Optional features
@@ -85,14 +99,24 @@ npm run dev
 | `npm run package:cli` | Terminal client, in `release/` |
 | `npm run package:linux` | AppImage and deb, in `release/`. Run it on Linux |
 
-Pushing a tag such as `v0.1.0` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
+Pushing a tag such as `v0.2.0` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
+
+## The sandbox
+
+It is not Docker, and Docker is not needed. The app uses what the operating system provides, so commands start at once and work on your real project folder.
+
+| System | Technology | Commands can change | Reading and network |
+|---|---|---|---|
+| Linux | [bubblewrap](https://github.com/containers/bubblewrap), using kernel namespaces as containers do | The project folder and temporary files | Common credential files are hidden. Network access can be turned off |
+| Windows | A low-integrity process in a job object | The project folder and temporary files | **Commands can still read your files and use the network** |
 
 ## Safety and privacy
 
 - Your prompts, attachments and whatever the agent reads are sent to the endpoint you configure. Everything else stays on your computer.
 - The API key is encrypted by the operating system. On Linux without a keyring it is kept in memory only.
 - The agent's commands run in a sandbox that lets them change only the project folder. On Linux it also hides common credential files and can block the network. **On Windows, commands can still read your files and use the network.**
-- If the sandbox is unavailable, you are asked before every command, even in Full access.
+- If the sandbox is unavailable, you are asked before every command, even in Auto and Full access.
+- Saved memories are sent with every conversation. Naming a conversation sends parts of it once more. Both can be turned off in Settings.
 - Rewind restores files changed by the agent's edit tools. It cannot undo the effects of commands.
 
 See [SECURITY.md](SECURITY.md) for details.

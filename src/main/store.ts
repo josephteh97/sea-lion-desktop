@@ -92,6 +92,31 @@ export class SessionStore {
       .map(summarize);
   }
 
+  /** Searches other conversations of the same kind and project, for the agent. */
+  recall(current: Session, query: string): string {
+    const words = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
+    const found = this.all()
+      .filter((s) => s.id !== current.id && s.kind === current.kind && s.project === current.project)
+      .map((session) => {
+        const texts = session.messages.map((m) => ({ who: m.role === 'user' ? 'User' : 'Assistant', text: m.text })).filter((m) => m.text);
+        const score = (text: string) => words.filter((w) => text.toLowerCase().includes(w)).length;
+        const best = texts.map((m) => ({ ...m, score: score(m.text) })).filter((m) => m.score).sort((a, b) => b.score - a.score).slice(0, 3);
+        return { session, best, score: score(`${session.title}\n${texts.map((m) => m.text).join('\n')}`) };
+      })
+      .filter((f) => !words.length || f.score)
+      .sort((a, b) => b.score - a.score || b.session.updatedAt - a.session.updatedAt)
+      .slice(0, words.length ? 6 : 15);
+    if (!found.length) return 'No earlier conversations match.';
+    return found.map(({ session, best }) => [
+      `## ${session.title} (${new Date(session.updatedAt).toISOString().slice(0, 10)})`,
+      ...best.map(({ who, text }) => {
+        const at = Math.min(...words.map((w) => text.toLowerCase().indexOf(w)).filter((i) => i >= 0));
+        const from = Math.max(0, at - 200);
+        return `${who}: ${from ? '…' : ''}${text.slice(from, from + 700)}${text.length > from + 700 ? '…' : ''}`;
+      }),
+    ].join('\n')).join('\n\n');
+  }
+
   /** Saves soon; repeated calls while streaming are merged. */
   touch(session: Session): void {
     session.updatedAt = Date.now();

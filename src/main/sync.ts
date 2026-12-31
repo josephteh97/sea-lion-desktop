@@ -5,10 +5,12 @@ import { promisify } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { Session, SyncStatus } from '../shared/types.ts';
 import { hash, isMissing, writeAtomic } from './files.ts';
+import type { Memory } from './memory.ts';
 import type { SessionStore } from './store.ts';
 
 const HEADER = 'sealion-sync.json';
 const EXTENSION = '.sealion';
+const MEMORY = 'memory';
 const ID = /^[0-9a-f-]{36}$/;
 
 const deriveKey = promisify<string, Buffer, number, object, Buffer>(scrypt);
@@ -30,6 +32,7 @@ const versionOf = (session: Session) => hash(JSON.stringify(session));
 
 interface Options {
   store: SessionStore;
+  memory: Memory;
   /** Records the version of each conversation last seen in both places. */
   stateFile: string;
   isBusy(id: string): boolean;
@@ -128,7 +131,23 @@ export class Sync {
     await writeAtomic(this.file(id), seal(key, id, gzipSync(JSON.stringify(session))));
   }
 
+  /** Entries carry their own times, so both sides are simply merged. */
+  private async syncMemory(key: Buffer): Promise<void> {
+    const { memory } = this.options;
+    let theirs = '[]';
+    try {
+      theirs = gunzipSync(unseal(key, MEMORY, await readFile(this.file(MEMORY)))).toString('utf8');
+    } catch (error) {
+      // Damaged or still arriving: leave it alone until it can be read.
+      if (!isMissing(error)) return;
+    }
+    await memory.merge(JSON.parse(theirs));
+    const ours = JSON.stringify(memory.snapshot());
+    if (ours !== theirs) await writeAtomic(this.file(MEMORY), seal(key, MEMORY, gzipSync(ours)));
+  }
+
   private async pass(key: Buffer): Promise<void> {
+    await this.syncMemory(key);
     const { store, isBusy, onChange } = this.options;
     const present = new Set((await readdir(this.folder)).filter((n) => n.endsWith(EXTENSION)).map((n) => n.slice(0, -EXTENSION.length)).filter((id) => ID.test(id)));
     const local = new Map(store.all().map((s) => [s.id, s]));

@@ -7,6 +7,7 @@ import { Sandbox } from './agent/sandbox.ts';
 import { parseHooks, ProjectTrust } from './hooks.ts';
 import type { Endpoint } from './llm.ts';
 import { McpManager } from './mcp.ts';
+import { Memory } from './memory.ts';
 import { PluginManager, readSkills } from './plugins.ts';
 import { webSearch } from './services.ts';
 import { SettingsStore, type Vault } from './settings.ts';
@@ -31,13 +32,14 @@ export async function createCore({ dataDir, vault, fetch: fetcher, sandboxHelper
   const store = new SessionStore(path.join(dataDir, 'sessions'));
   const plugins = new PluginManager(path.join(dataDir, 'plugins'));
   const trust = new ProjectTrust(path.join(dataDir, 'trusted-hooks.json'));
-  await Promise.all([settings.load(), store.load(), plugins.load(), trust.load()]);
+  const memory = new Memory(path.join(dataDir, 'memory.json'), () => emit({ type: 'memory' }));
+  await Promise.all([memory.load(), settings.load(), store.load(), plugins.load(), trust.load()]);
 
   const sandbox = new Sandbox(dataDir, sandboxHelper);
   const mcp = new McpManager((servers) => emit({ type: 'mcp', servers }));
   const endpoint = (): Endpoint => ({ baseUrl: settings.get().baseUrl, apiKey: settings.apiKey(), fetch: fetcher });
   const runner = new Runner({
-    store, mcp, emit, endpoint, sandbox,
+    store, memory, mcp, emit, endpoint, sandbox,
     settings: () => settings.get(),
     async hooks(root) {
       const project = await trust.read(root);
@@ -55,7 +57,7 @@ export async function createCore({ dataDir, vault, fetch: fetcher, sandboxHelper
     },
   });
   const sync = new Sync({
-    store, stateFile: path.join(dataDir, 'sync-state.json'),
+    store, memory, stateFile: path.join(dataDir, 'sync-state.json'),
     isBusy: (id) => runner.state(id).state !== 'idle',
     onChange: (sessionId) => emit({ type: 'reload', sessionId }),
   });
@@ -70,7 +72,7 @@ export async function createCore({ dataDir, vault, fetch: fetcher, sandboxHelper
   });
 
   return {
-    settings, store, plugins, trust, sandbox, mcp, runner, sync, endpoint, emit, fetch: fetcher,
+    settings, store, memory, plugins, trust, sandbox, mcp, runner, sync, endpoint, emit, fetch: fetcher,
     subscribe(listener: (event: AppEvent) => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);

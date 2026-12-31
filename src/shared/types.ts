@@ -1,5 +1,11 @@
 export type SessionKind = 'chat' | 'code';
-export type Mode = 'ask' | 'edits' | 'plan' | 'full';
+/** 'ask' is shown as Manual. */
+export type Mode = 'plan' | 'ask' | 'edits' | 'auto' | 'full';
+export const MODE_NAMES: Record<Mode, string> = { plan: 'Plan', ask: 'Manual', edits: 'Accept edits', auto: 'Auto', full: 'Full access' };
+/** In a plain chat there are no files to edit, so only these differ. */
+export const CHAT_MODES: Mode[] = ['plan', 'ask', 'auto'];
+export type Effort = 'off' | 'low' | 'medium' | 'high';
+export const EFFORT_NAMES: Record<Effort, string> = { off: 'Off', low: 'Low', medium: 'Medium', high: 'High' };
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface Attachment {
@@ -56,6 +62,10 @@ export interface Session {
   id: string;
   kind: SessionKind;
   title: string;
+  /** Set when the user typed the title, which then stays. */
+  renamed?: boolean;
+  /** How many messages the user had sent when the title was last chosen automatically. */
+  titled?: number;
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
@@ -68,6 +78,14 @@ export interface Session {
 }
 
 export type SessionSummary = Pick<Session, 'id' | 'kind' | 'title' | 'pinned' | 'updatedAt' | 'project'>;
+
+export interface MemoryEntry {
+  id: string;
+  text: string;
+  ts: number;
+  /** Folder of the project it belongs to; absent when it applies everywhere. */
+  project?: string;
+}
 
 export interface McpServerConfig {
   name: string;
@@ -133,7 +151,11 @@ export interface Settings {
   baseUrl: string;
   /** 'auto' resolves to the 397B flagship. */
   model: string;
-  thinking: boolean;
+  effort: Effort;
+  /** Name conversations by topic. */
+  autoTitle: boolean;
+  /** Remember facts between conversations and let the agent look up earlier ones. */
+  memory: boolean;
   maxTokens: number;
   contextWindow: number;
   customInstructions: string;
@@ -220,6 +242,8 @@ export type AppEvent =
   | { type: 'approval'; approval: Approval }
   | { type: 'approval-done'; id: string }
   | { type: 'reload'; sessionId: string }
+  | { type: 'settings' }
+  | { type: 'memory' }
   | { type: 'mcp'; servers: McpStatus[] }
   | { type: 'term-data'; id: string; data: string }
   | { type: 'term-exit'; id: string; code: number };
@@ -245,6 +269,11 @@ export interface Api {
   respond(approvalId: string, decision: Decision): Promise<void>;
   previewRewind(id: string, messageId: string): Promise<RewindPreview>;
   rewind(id: string, messageId: string, restoreFiles: boolean): Promise<string>;
+
+  listMemory(): Promise<MemoryEntry[]>;
+  /** Adds an entry, or changes the one with this ID. */
+  saveMemory(text: string, id?: string): Promise<MemoryEntry>;
+  removeMemory(id: string): Promise<void>;
 
   pickFolder(): Promise<string | null>;
   findFiles(id: string, query: string): Promise<string[]>;
@@ -285,6 +314,7 @@ export const API_METHODS = [
   'getSettings', 'saveSettings', 'setSecret', 'testConnection',
   'listSessions', 'getSession', 'createSession', 'updateSession', 'deleteSession', 'exportSession',
   'send', 'stop', 'regenerate', 'compact', 'respond', 'previewRewind', 'rewind',
+  'listMemory', 'saveMemory', 'removeMemory',
   'pickFolder', 'findFiles', 'readDir', 'readFile', 'writeFile', 'listChanges', 'gitStatus', 'listCommands',
   'mcpStatus', 'sandboxStatus', 'projectHooks', 'trustHooks',
   'listPlugins', 'installPlugin', 'setPlugin', 'removePlugin', 'transcribe', 'syncStatus', 'syncNow', 'remoteStatus', 'setRemote',

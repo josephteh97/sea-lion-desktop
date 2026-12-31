@@ -47,7 +47,8 @@ export const sandboxHelper = path.resolve('build/bin/sealion-sandbox.exe');
 export async function testCore(settings: Partial<Settings> = {}): Promise<Core & { dataDir: string }> {
   const dataDir = await tempDir();
   const core = await createCore({ dataDir, vault: testVault(), fetch, sandboxHelper });
-  await core.settings.save(settings);
+  // Naming sends requests of its own, which would mix with a test's scripted replies.
+  await core.settings.save({ autoTitle: false, ...settings });
   onCleanup(() => core.close());
   return Object.assign(core, { dataDir });
 }
