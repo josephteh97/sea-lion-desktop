@@ -3,7 +3,7 @@ import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import type {
-  AppEvent, Approval, AssistantMessage, Attachment, Decision, FileChange, HookEvent, Message, RewindPreview, RunState, Session, Settings, ToolRun,
+  AppEvent, Approval, AssistantMessage, Attachment, Decision, FileChange, HookEvent, Message, ModelInfo, RewindPreview, RunState, Session, Settings, ToolRun,
 } from '../../shared/types.ts';
 import { isMissing } from '../files.ts';
 import { ApiError, chat, listModels, resolveFlagship, type ChatRequest, type Endpoint, type WireMessage } from '../llm.ts';
@@ -51,7 +51,7 @@ export interface RunnerDeps {
 
 export class Runner {
   private live = new Map<string, Live>();
-  private resolved?: { key: string; model: string };
+  private catalogue?: Promise<ModelInfo[]>;
   private naming = new Map<string, AbortController>();
   /** Turned off for one-off scripted prompts, where a name would only cost a request. */
   names = true;
@@ -95,23 +95,40 @@ export class Runner {
     this.deps.store.touch(session);
   }
 
-  /** Clears the cached model choice after the endpoint, key or model changes. */
-  resetModel(): void {
-    this.resolved = undefined;
+  /** Forgets the list of models after the endpoint or key changes. */
+  resetModels(): void {
+    this.catalogue = undefined;
+  }
+
+  /** The models this key can use. Asked for once, since requests are rate limited. */
+  models(): Promise<ModelInfo[]> {
+    if (this.catalogue) return this.catalogue;
+    const request = listModels(this.deps.endpoint());
+    this.catalogue = request;
+    request.catch(() => {
+      if (this.catalogue === request) this.catalogue = undefined;
+    });
+    return request;
+  }
+
+  /** How much the model can take in: the user's setting, or less if the server reports less. */
+  async window(model: string): Promise<number> {
+    const { contextWindow } = this.deps.settings();
+    const known = (await this.models().catch(() => [])).find((m) => m.id === model)?.window;
+    return Math.min(contextWindow, known ?? contextWindow);
   }
 
   async model(): Promise<string> {
-    const { model, baseUrl } = this.deps.settings();
+    const { model } = this.deps.settings();
     if (model !== 'auto') return model;
-    if (this.resolved?.key === baseUrl) return this.resolved.model;
-    const models = await listModels(this.deps.endpoint());
+    const models = (await this.models()).map((m) => m.id);
     const flagship = resolveFlagship(models);
     if (!flagship) {
+      this.resetModels();
       throw new Error(
         `The SEA-LION v5 397B model is not available to this API key. Choose another model in Settings. Available: ${models.join(', ') || 'none'}`,
       );
     }
-    this.resolved = { key: baseUrl, model: flagship };
     return flagship;
   }
 
@@ -259,16 +276,17 @@ export class Runner {
 
   private async loop(session: Session, signal: AbortSignal): Promise<void> {
     const model = await this.model();
+    const window = await this.window(model);
     const skills = session.project ? await this.deps.skills(session.project) : [];
     let stopHookRan = false;
     for (let step = 0; step < MAX_STEPS; step++) {
       const settings = this.deps.settings();
-      if (session.usedTokens > settings.contextWindow * COMPACT_AT) await this.summarise(session, signal);
+      if (session.usedTokens > window * COMPACT_AT) await this.summarise(session, signal);
       const message: AssistantMessage = { id: randomUUID(), role: 'assistant', ts: Date.now(), text: '', model };
       session.messages.push(message);
       const wire: WireMessage[] = [{ role: 'system', content: await systemPrompt(session, settings, skills, this.deps.memory.for(session.project)) }, ...toWire(session)];
       try {
-        const result = await this.stream(session, message, wire, signal);
+        const result = await this.stream(session, message, wire, window, signal);
         session.usedTokens = result.usedTokens || estimateTokens(wire) + Math.ceil(message.text.length / 3);
         if (result.finishReason === 'length') message.note = 'The answer reached the output limit. Raise it in Settings, or ask to continue.';
         if (result.toolCalls.length) {
@@ -298,7 +316,7 @@ export class Runner {
     throw new Error(`Paused after ${MAX_STEPS} steps. Send a message to continue.`);
   }
 
-  private async stream(session: Session, message: AssistantMessage, wire: WireMessage[], signal: AbortSignal) {
+  private async stream(session: Session, message: AssistantMessage, wire: WireMessage[], window: number, signal: AbortSignal) {
     const { mcp, settings } = this.deps;
     let timer: NodeJS.Timeout | undefined;
     const update = () => {
@@ -314,8 +332,10 @@ export class Runner {
         ...toolSchemas((name) => (name !== 'WebSearch' || !!this.deps.search) && (settings().memory || !MEMORY_TOOLS.includes(name)) && (!!session.project || CHAT_TOOLS.includes(name))),
         ...mcp.toolSchemas(),
       ],
+      // Coding is pointless without tools, so there the model's refusal is shown.
+      toolsOptional: !session.project,
       effort: settings().effort,
-      maxTokens: settings().maxTokens,
+      maxTokens: Math.min(settings().maxTokens, Math.floor(window / 2)),
       signal,
       onText: (delta) => {
         message.text += delta;

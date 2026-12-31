@@ -14,11 +14,12 @@ Write the proposal, requirements and tasks, then the code. Bug fixes that restor
 | Path | Contents |
 |---|---|
 | `src/shared` | Types shared by both processes, including the full interface between them |
-| `src/main` | API client, storage, settings, terminal, MCP and Electron setup |
+| `src/main` | API client, storage, settings, MCP and Electron setup |
 | `src/main/agent` | Agent loop, tools, permissions and prompts. No Electron imports, so it can be unit-tested |
-| `src/main/core.ts` | Joins the parts shared by the app, the server and the terminal client |
+| `src/main/core.ts` | Joins the parts shared by the app, the server and the terminal agent |
 | `src/main/remote.ts` | Serves the interface to browsers |
-| `src/cli` | Terminal client |
+| `src/cli` | Terminal agent |
+| `src/pip` | Its pip package: a small launcher for the compiled agent |
 | `src/sandbox-windows` | Windows sandbox helper, in C# |
 | `src/preload` | The bridge |
 | `src/renderer` | React interface |

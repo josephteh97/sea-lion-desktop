@@ -60,7 +60,7 @@ export function Remote() {
   if (!status) return null;
   return (
     <>
-      <p className="hint">Use this app from a phone or another computer. It keeps running here, so this computer must stay on. Whoever has the link has full control of the app, its terminal included.</p>
+      <p className="hint">Use this app from a phone or another computer. It keeps running here, so this computer must stay on. Whoever has the link has full control of the app and its agent.</p>
       {!status.running && (
         <label className="inline"><input type="checkbox" checked={lan} onChange={(e) => setLan(e.target.checked)} /> Allow other devices on the network, not just this computer</label>
       )}

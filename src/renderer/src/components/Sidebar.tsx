@@ -1,4 +1,4 @@
-import { Code, Download, FolderOpen, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Search, Settings, SquareTerminal, Trash2 } from 'lucide-react';
+import { Code, Download, FolderOpen, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Search, Settings, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionSummary } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
@@ -7,7 +7,7 @@ import { attempt, get, goHome, openProject, openSession, refreshSessions, set, t
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 function Row({ item }: { item: SessionSummary }) {
-  const active = useApp((s) => s.session?.id === item.id && s.view !== 'terminal');
+  const active = useApp((s) => s.session?.id === item.id);
   const run = useApp((s) => s.run[item.id]?.state ?? 'idle');
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -83,8 +83,7 @@ export function Sidebar() {
   const sessions = useApp((s) => s.sessions);
   const query = useApp((s) => s.query);
   const current = useApp((s) => s.session);
-  const kind = view === 'terminal' ? null : view;
-  const shown = sessions.filter((s) => !kind || s.kind === kind);
+  const shown = sessions.filter((s) => s.kind === view);
 
   const go = (target: 'chat' | 'code') => {
     if (current?.kind === target) set({ view: target, menu: false });
@@ -96,7 +95,6 @@ export function Sidebar() {
       <div className="views">
         <button aria-current={view === 'chat'} onClick={() => go('chat')}><MessageSquare size={16} /> Chat</button>
         <button aria-current={view === 'code'} onClick={() => go('code')}><Code size={16} /> Code</button>
-        <button aria-current={view === 'terminal'} onClick={() => set({ view: 'terminal', menu: false })}><SquareTerminal size={16} /> Terminal</button>
       </div>
       {view === 'code'
         ? <button className="new" onClick={() => void attempt(openProject())}><FolderOpen size={16} /> Open folder</button>

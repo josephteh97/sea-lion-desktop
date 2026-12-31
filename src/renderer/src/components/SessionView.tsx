@@ -1,7 +1,8 @@
-import { ArrowDown, FileDiff, FolderOpen, FolderTree, SquareTerminal } from 'lucide-react';
+import { ArrowDown, FileDiff, FolderOpen, FolderTree } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { contextUsed } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
-import { attempt, get, openProject, sendPrompt, set, setMode, useApp, type Panel } from '../state.ts';
+import { attempt, contextWindow, get, openProject, sendPrompt, set, setMode, useApp, type Panel } from '../state.ts';
 import { ApprovalCard } from './Approval.tsx';
 import { HooksBanner } from './Extensions.tsx';
 import { Composer } from './Composer.tsx';
@@ -59,7 +60,7 @@ function CodeHome() {
 function Header() {
   const session = useApp((s) => s.session)!;
   const panel = useApp((s) => s.panel);
-  const drawer = useApp((s) => s.drawer);
+  const window = useApp(contextWindow);
   const toggle = (next: Panel) => set({ panel: panel === next ? null : next });
   return (
     <header className="session-head">
@@ -67,11 +68,14 @@ function Header() {
         <strong>{session.title}</strong>
         {session.project && <span title={session.project}>{session.project}</span>}
       </div>
+      <span className="context" title={`About ${session.usedTokens.toLocaleString()} of ${window.toLocaleString()} tokens. Earlier messages are summarised at 75%.`}>
+        <progress max={window} value={Math.min(session.usedTokens, window)} aria-hidden="true" />
+        {contextUsed(session.usedTokens, window)}
+      </span>
       {session.kind === 'code' && (
         <div className="toolbar">
           <button aria-pressed={panel === 'files'} onClick={() => toggle('files')}><FolderTree size={15} /> Files</button>
           <button aria-pressed={panel === 'changes'} onClick={() => toggle('changes')}><FileDiff size={15} /> Changes</button>
-          <button aria-pressed={drawer} onClick={() => set({ drawer: !drawer })}><SquareTerminal size={15} /> Terminal</button>
         </div>
       )}
     </header>

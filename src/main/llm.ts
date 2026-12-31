@@ -1,4 +1,4 @@
-import type { Effort } from '../shared/types.ts';
+import type { Effort, ModelInfo } from '../shared/types.ts';
 
 export interface WireToolCall {
   id: string;
@@ -33,6 +33,8 @@ export interface ChatRequest {
   messages: WireMessage[];
   tools?: WireTool[];
   effort: Effort;
+  /** Answer without tools if the model cannot use them, instead of failing. */
+  toolsOptional?: boolean;
   /** Tries before giving up on a passing failure. */
   attempts?: number;
   maxTokens: number;
@@ -61,9 +63,11 @@ const IDLE_MS = 5 * 60_000;
 
 /** Tokens of thinking allowed. High is left to the model. */
 const THINKING_BUDGET: Partial<Record<Effort, number>> = { low: 2_048, medium: 8_192 };
+/** Servers and models that cannot use tools. */
+const withoutTools = new Set<string>();
 /** Servers and models that turned down the budget fields, which not every server knows. */
 const withoutBudget = new Set<string>();
-const budgetKey = (endpoint: Endpoint, request: ChatRequest) => `${endpoint.baseUrl} ${request.model}`;
+const modelKey = (endpoint: Endpoint, request: ChatRequest) => `${endpoint.baseUrl} ${request.model}`;
 
 function effortFields({ effort, maxTokens }: ChatRequest, budget: boolean): object {
   // The model thinks by default, so High needs nothing. This keeps requests valid on endpoints
@@ -122,14 +126,19 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export async function listModels(endpoint: Endpoint, signal?: AbortSignal): Promise<string[]> {
+export async function listModels(endpoint: Endpoint, signal?: AbortSignal): Promise<ModelInfo[]> {
   const response = await endpoint.fetch(url(endpoint, '/models'), {
     headers: headers(endpoint),
     signal: signal ?? AbortSignal.timeout(20_000),
   });
   if (!response.ok) throw await toError(response);
-  const json = (await response.json()) as { data?: { id?: unknown }[] };
-  return (json.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === 'string').sort();
+  const json = (await response.json()) as { data?: Record<string, unknown>[] };
+  return (json.data ?? []).flatMap((m) => {
+    if (typeof m.id !== 'string') return [];
+    // vLLM uses the first name; other servers use the rest.
+    const window = Number(m.max_model_len ?? m.context_length ?? m.context_window);
+    return [{ id: m.id, ...(window > 0 ? { window } : {}) }];
+  }).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
 /**
@@ -229,7 +238,8 @@ async function attempt(endpoint: Endpoint, request: ChatRequest, budget: boolean
 
 /** Streams one completion, retrying transient failures that happen before any output. */
 export async function chat(endpoint: Endpoint, request: ChatRequest): Promise<ChatResult> {
-  const key = budgetKey(endpoint, request);
+  const key = modelKey(endpoint, request);
+  if (request.toolsOptional && withoutTools.has(key)) request = { ...request, tools: undefined };
   let budget = !!THINKING_BUDGET[request.effort] && !withoutBudget.has(key);
   let rejected = false;
   for (let tries = 1; ; tries++) {
@@ -245,6 +255,12 @@ export async function chat(endpoint: Endpoint, request: ChatRequest): Promise<Ch
       if (budget && !started && (status === 400 || status === 422)) {
         budget = false;
         rejected = true;
+        tries--;
+        continue;
+      }
+      if (request.toolsOptional && request.tools?.length && !started && (status === 400 || status === 422) && /tool/i.test((error as Error).message)) {
+        withoutTools.add(key);
+        request = { ...request, tools: undefined };
         tries--;
         continue;
       }

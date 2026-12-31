@@ -54,6 +54,14 @@ describe('chat', () => {
     expect(api.requests.map((r) => r.thinking_token_budget)).toEqual([2048, undefined, undefined]);
   });
 
+  it('answers without tools when a model cannot use them, if that is allowed', async () => {
+    const tools = [{ type: 'function' as const, function: { name: 'T', description: '', parameters: {} } }];
+    const api = await fakeApi((body) => (body.tools ? { status: 400, message: '"auto" tool choice requires a tool parser' } : { text: 'ok' }));
+    for (let i = 0; i < 2; i++) await chat(endpoint(api.baseUrl), request({ tools, toolsOptional: true }));
+    expect(api.requests.map((r) => !!r.tools)).toEqual([true, false, false]);
+    await expect(chat(endpoint(api.baseUrl), request({ tools }))).rejects.toThrow('tool parser');
+  });
+
   it('does not blame the budget for other bad requests', async () => {
     const api = await fakeApi((_body, index) => (index < 2 ? { status: 400 } : { text: 'ok' }));
     await expect(chat(endpoint(api.baseUrl), request({ effort: 'low' }))).rejects.toThrow('scripted failure');
@@ -92,6 +100,6 @@ describe('chat', () => {
 
   it('lists models', async () => {
     const api = await fakeApi([], ['b', 'a']);
-    expect(await listModels(endpoint(api.baseUrl))).toEqual(['a', 'b']);
+    expect(await listModels(endpoint(api.baseUrl))).toEqual([{ id: 'a' }, { id: 'b' }]);
   });
 });

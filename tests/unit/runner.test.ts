@@ -1,10 +1,10 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AppEvent, AssistantMessage, Decision, Mode, Settings } from '../../src/shared/types.ts';
+import { contextUsed, type AppEvent, type AssistantMessage, type Decision, type Mode, type Settings } from '../../src/shared/types.ts';
 import { fakeApi, tempDir, testCore, until, type Reply } from './helpers.ts';
 
-async function setup(script: Reply[] | ((body: any, index: number) => Reply), options: { mode?: Mode; answer?: Decision; settings?: Partial<Settings>; models?: string[] } = {}) {
+async function setup(script: Reply[] | ((body: any, index: number) => Reply), options: { mode?: Mode; answer?: Decision; settings?: Partial<Settings>; models?: Parameters<typeof fakeApi>[1] } = {}) {
   const root = await tempDir();
   const api = await fakeApi(script, options.models);
   const core = await testCore({ baseUrl: api.baseUrl, ...options.settings });
@@ -39,6 +39,18 @@ describe('Runner', () => {
     expect(sent.at(-2)).toMatchObject({ role: 'assistant', reasoning_content: 'look first' });
     expect(t.session.messages.at(-1)).toMatchObject({ text: 'It says hello.' });
     expect(t.session.title).toBe('What does a.txt say?');
+  });
+
+  it('switches models between messages and respects the size each one reports', async () => {
+    const t = await setup([{ text: 'a' }, { text: 'b' }], { models: ['x/Qwen-SEA-LION-v5-397B-A17B-Plus', { id: 'x/Small', max_model_len: 16_000 }, 'x/SEA-Guard'] });
+    await t.say('one');
+    await t.core.settings.save({ model: 'x/Small' });
+    await t.say('two');
+    expect(t.api.requests.map((r) => [r.model, r.max_completion_tokens])).toEqual([['x/Qwen-SEA-LION-v5-397B-A17B-Plus', 32_768], ['x/Small', 8_000]]);
+    expect(t.session.messages.at(-1)).toMatchObject({ model: 'x/Small' });
+    expect(await t.runner.window('x/Small')).toBe(16_000);
+    expect(contextUsed(80, 16_000)).toBe('<1% of context window');
+    expect(contextUsed(4_000, 16_000)).toBe('25% of context window');
   });
 
   it('asks before an edit and shows the diff', async () => {

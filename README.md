@@ -1,6 +1,6 @@
 # SEA-LION Desktop
 
-A desktop app for Windows and Linux, and a terminal client, to chat and build software with **Qwen-SEA-LION-v5-397B-A17B**, through the [SEA-LION API](https://docs.sea-lion.ai/guides/inferencing/api).
+A desktop app for Windows and Linux, and a terminal agent for Linux, to chat and build software with **Qwen-SEA-LION-v5-397B-A17B**, through the [SEA-LION API](https://docs.sea-lion.ai/guides/inferencing/api).
 
 This is an independent project. It is not made or endorsed by AI Singapore, Anthropic or OpenAI.
 
@@ -32,7 +32,7 @@ This is an independent project. It is not made or endorsed by AI Singapore, Anth
 
 **Memory.** The agent remembers lasting facts and preferences, and can look up your earlier conversations. See, edit or turn it off in Settings.
 
-**Terminal.** Tabs running your own shells, with one click to add output to your message.
+**Models.** Switch between the models your SEA-LION key can use, next to the message box. The choice applies from the next message. Every conversation shows how much of the context window it uses.
 
 **Everywhere else.** Dictation and reading aloud, encrypted sync between devices, and a browser and phone interface served from your own machine.
 
@@ -44,24 +44,27 @@ This is an independent project. It is not made or endorsed by AI Singapore, Anth
 
 The app looks for the 397B model in the list your key can use, because its published name varies (`-IT`, `-Plus`, `-Plus-NVFP4`). If your key does not include it, the app says so and lets you pick another model. Any OpenAI-compatible endpoint works too, including a local vLLM server.
 
-## Terminal client
+## Terminal agent
 
-For Linux machines without a desktop. It also runs on Windows. Needs Node.js 22.20 or newer; install `bubblewrap` for the sandbox.
+For Linux, including machines without a desktop. It brings its own Node.js. Install `bubblewrap` for the sandbox.
 
 ```sh
-npm install -g ./sea-lion-cli-0.2.0.tgz
+sudo apt install bubblewrap pipx
+pipx install ./sealion_agent-0.3.0-py3-none-any.whl
 sealion login
 cd my-project && sealion
 ```
 
-The package is on the Releases page, or build it with `npm run package:cli`.
+The `.whl` file is on the Releases page, or build it with `npm run package:pip`. In a virtual environment, `pip install` works the same way; newer Linux versions do not allow plain `pip install` outside one.
+
+**Do not run `pip install sealion`.** That name belongs to an unrelated machine learning library.
 
 | Command | Purpose |
 |---|---|
 | `sealion` | Work on the project in this folder. `/help` lists commands |
 | `sealion -c` | Continue the latest session here |
 | `sealion -p "fix the failing test" --mode edits` | Run one prompt, for scripts. Anything needing approval is refused |
-| `sealion --mode auto --effort low` | Choose a mode and effort. Inside, use `/plan`, `/manual`, `/auto`, `/effort` and `/memory` |
+| `sealion --mode auto --effort low` | Choose a mode and effort. Inside, use `/plan`, `/manual`, `/auto`, `/effort`, `/memory` and `/model` |
 | `sealion serve` | Serve the full interface to a browser |
 
 ## Optional features
@@ -92,14 +95,14 @@ npm run dev
 |---|---|
 | `npm test` | Unit tests |
 | `npm run test:e2e` | Builds the app and drives it against a fake API |
-| `npm run test:cli` | Installs and tests the packaged terminal client |
+| `npm run test:pip` | Installs and tests the pip package of the terminal agent. Needs Python 3.9 or newer |
 | `npm run typecheck` | Type checking |
 | `npm run spec` | Validates the OpenSpec documents |
 | `npm run package:win` | Windows installer and portable app, in `release/` |
-| `npm run package:cli` | Terminal client, in `release/` |
+| `npm run package:pip` | Pip package of the terminal agent, in `release/` |
 | `npm run package:linux` | AppImage and deb, in `release/`. Run it on Linux |
 
-Pushing a tag such as `v0.2.0` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
+Pushing a tag such as `v0.3.0` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
 
 ## The sandbox
 

@@ -13,11 +13,7 @@ async function setup() {
   for (const name of ['index.html', 'login.html', 'assets/app.js']) await writeFile(path.join(rendererDir, name), name);
   await writeFile(path.join(rendererDir, '..', 'sealion-private.txt'), 'private');
   const artifacts = new Map<string, string>();
-  const none = () => { throw new Error('none'); };
-  const api = createApi({
-    core, artifacts, artifactUrl: (key) => `/artifact/${key}`, desktop: webDesktop(),
-    terminals: { shells: () => [], open: none, write: none, resize: none, close: none },
-  });
+  const api = createApi({ core, artifacts, artifactUrl: (key) => `/artifact/${key}`, desktop: webDesktop() });
   const server = new RemoteServer({ api, artifacts, rendererDir, tokenFile: path.join(core.dataDir, 'token'), subscribe: core.subscribe });
   await server.start('127.0.0.1', 0);
   onCleanup(() => server.stop());

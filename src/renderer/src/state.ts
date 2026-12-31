@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import type { Approval, Attachment, McpStatus, Message, Mode, RunState, Session, SessionSummary, SettingsView } from '../../shared/types.ts';
+import type { Approval, Attachment, McpStatus, Message, Mode, ModelInfo, RunState, Session, SessionSummary, SettingsView } from '../../shared/types.ts';
 import { api } from './bridge.ts';
 
-export type View = 'chat' | 'code' | 'terminal';
+export type View = 'chat' | 'code';
 export type Panel = 'files' | 'changes' | 'preview' | null;
 
 interface State {
@@ -14,10 +14,10 @@ interface State {
   run: Record<string, { state: RunState; detail?: string }>;
   approvals: Approval[];
   mcp: McpStatus[];
+  models: ModelInfo[];
   panel: Panel;
   openFile: string | null;
   preview: string | null;
-  drawer: boolean;
   dialog: 'settings' | 'help' | null;
   rewindTo: string | null;
   draft: string;
@@ -31,8 +31,8 @@ interface State {
 }
 
 let state: State = {
-  settings: null, view: 'chat', sessions: [], query: '', session: null, run: {}, approvals: [], mcp: [],
-  panel: null, openFile: null, preview: null, drawer: false, dialog: null, rewindTo: null, draft: '', toast: null, menu: false, nextMode: 'ask', memoryVersion: 0,
+  settings: null, view: 'chat', sessions: [], query: '', session: null, run: {}, approvals: [], mcp: [], models: [],
+  panel: null, openFile: null, preview: null, dialog: null, rewindTo: null, draft: '', toast: null, menu: false, nextMode: 'ask', memoryVersion: 0,
 };
 const listeners = new Set<() => void>();
 
@@ -101,7 +101,11 @@ export function start(): void {
         if (session && (event.sessionId === session.id || event.sessionId === '*')) void reload(session.id);
         break;
       case 'settings':
-        void attempt(api.getSettings().then((settings) => set({ settings })));
+        void attempt(api.getSettings().then((settings) => {
+          const before = state.settings;
+          set({ settings });
+          if (!state.models.length || before?.baseUrl !== settings.baseUrl || before.hasKey !== settings.hasKey) void refreshModels();
+        }));
         break;
       case 'memory':
         set({ memoryVersion: state.memoryVersion + 1 });
@@ -111,7 +115,10 @@ export function start(): void {
         break;
     }
   });
-  void attempt(api.getSettings().then((settings) => set({ settings })));
+  void attempt(api.getSettings().then((settings) => {
+    set({ settings });
+    if (settings.hasKey) void refreshModels();
+  }));
   void attempt(api.mcpStatus().then((mcp) => set({ mcp })));
   void attempt(refreshSessions());
 }
@@ -171,4 +178,15 @@ export async function showPreview(code: string, language: string): Promise<void>
   set({ preview: await api.putArtifact(page), panel: 'preview' });
 }
 
-export const addToDraft = (text: string) => set({ draft: state.draft ? `${state.draft.trimEnd()}\n\n${text}` : text });
+/** Room in the model now in use. The server may report less than the setting. */
+export function contextWindow({ settings, models }: State): number {
+  const limit = settings!.contextWindow;
+  const known = settings!.model === 'auto' ? models.find((m) => /sea-lion-v5-397b/i.test(m.id)) : models.find((m) => m.id === settings!.model);
+  return Math.min(limit, known?.window ?? limit);
+}
+
+/** Without a key there is nothing to list, and the interface says so elsewhere. */
+export async function refreshModels(): Promise<void> {
+  const models = await api.listModels().catch(() => []);
+  set({ models });
+}

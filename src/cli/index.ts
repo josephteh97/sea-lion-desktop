@@ -65,15 +65,7 @@ async function readSecret(prompt: string): Promise<string> {
 
 async function serve(core: Core, dir: string, host: string, port: number): Promise<void> {
   const artifacts = new Map<string, string>();
-  // The terminal needs a native module, which may be missing on unusual systems.
-  const terminals = await import('../main/terminal.ts').then(({ Terminals }) => new Terminals(core.emit), () => null);
-  const missing = () => {
-    throw new Error('Terminals are not available on this server.');
-  };
-  const api = createApi({
-    core, artifacts, artifactUrl: (key) => `/artifact/${key}`, desktop: webDesktop(),
-    terminals: terminals ?? { shells: () => [], open: missing, write: missing, resize: missing, close: missing },
-  });
+  const api = createApi({ core, artifacts, artifactUrl: (key) => `/artifact/${key}`, desktop: webDesktop() });
   const server = new RemoteServer({
     api, artifacts, rendererDir: path.join(import.meta.dirname, '../renderer'), tokenFile: path.join(dir, 'remote-token'), subscribe: core.subscribe,
   });
@@ -88,7 +80,6 @@ async function serve(core: Core, dir: string, host: string, port: number): Promi
     process.once('SIGINT', () => resolve());
     process.once('SIGTERM', () => resolve());
   });
-  terminals?.closeAll();
   await server.stop();
 }
 
@@ -160,10 +151,17 @@ async function main(): Promise<number> {
 
 declare const __APP_VERSION__: string;
 
-main().then(
-  (code) => process.exit(code),
-  (error: Error) => {
-    console.error(error.message);
-    process.exit(1);
-  },
-);
+/**
+ * Leaves as soon as nothing is running. Node on Windows can crash if it is told to exit while a
+ * network request is still closing, so forcing it is only the fallback for idle connections.
+ */
+function leave(code: number): void {
+  process.exitCode = code;
+  process.stdin.destroy();
+  setTimeout(() => process.exit(), 300).unref();
+}
+
+main().then(leave, (error: Error) => {
+  console.error(error.message);
+  leave(1);
+});

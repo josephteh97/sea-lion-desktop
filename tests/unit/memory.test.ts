@@ -15,7 +15,7 @@ async function setup(script: Reply[] | ((body: any, index: number) => Reply), op
     events.push(event);
     if (event.type === 'approval' && options.answer) setImmediate(() => core.runner.respond(event.approval.id, options.answer!));
   });
-  const api = createApi({ core, terminals: {} as never, artifacts: new Map(), artifactUrl: (k) => k, desktop: webDesktop() });
+  const api = createApi({ core, artifacts: new Map(), artifactUrl: (k) => k, desktop: webDesktop() });
   const start = (project?: string, mode: Mode = 'ask') => Object.assign(core.store.create(project ? 'code' : 'chat', project), { mode });
   const say = async (id: string, text: string) => {
     await core.runner.send(id, text, []);

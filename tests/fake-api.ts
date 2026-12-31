@@ -10,6 +10,8 @@ export interface Reply {
   headers?: Record<string, string>;
   /** Keeps the connection open after sending the text. */
   hang?: boolean;
+  /** Message sent with a failing status. */
+  message?: string;
 }
 
 export interface FakeApi {
@@ -20,7 +22,7 @@ export interface FakeApi {
 
 /** A small stand-in for the SEA-LION API that answers with scripted replies. */
 export async function startFakeApi(
-  script: Reply[] | ((body: any, index: number) => Reply), models = ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus'],
+  script: Reply[] | ((body: any, index: number) => Reply), models: (string | { id: string; max_model_len: number })[] = ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus'],
   /** Answers requests for a conversation's name. */
   titles?: (body: any) => string,
 ): Promise<FakeApi> {
@@ -28,7 +30,7 @@ export async function startFakeApi(
   const server = http.createServer(async (request, response) => {
     if (request.url === '/v1/models') {
       response.setHeader('Content-Type', 'application/json');
-      return void response.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+      return void response.end(JSON.stringify({ data: models.map((m) => (typeof m === 'string' ? { id: m } : m)) }));
     }
     let raw = '';
     for await (const chunk of request) raw += chunk;
@@ -37,7 +39,7 @@ export async function startFakeApi(
     const reply = /^You name conversations/.test(body.messages[0].content) && titles ? { text: titles(body) } : typeof script === 'function' ? script(body, index) : (script[index] ?? { text: 'done' });
     if (reply.status) {
       response.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
-      return void response.end(JSON.stringify({ error: { message: 'scripted failure' } }));
+      return void response.end(JSON.stringify({ error: { message: reply.message ?? 'scripted failure' } }));
     }
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta: unknown, finish_reason: string | null = null) =>

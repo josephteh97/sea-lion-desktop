@@ -24,8 +24,8 @@
 - On Windows, a sandboxed command could still rename the whole `.git` folder and put another in its place.
 - The Windows sandbox limits changes, not reading or network access. It marks project folders as writable for low-integrity programs, which applies to any such program. Turning the sandbox off resets the mark.
 - On Linux, a sandboxed command with network access can still reach services on your computer that listen on the network.
-- Remote access is plain HTTP. Anyone with the sign-in link controls the app and its terminal.
-- The terminal client stores the API key unencrypted in a file only you can read. Set `SEALION_API_KEY` to avoid storing it.
+- Remote access is plain HTTP. Anyone with the sign-in link controls the app and its agent, and can approve commands on your computer.
+- The terminal agent stores the API key unencrypted in a file only you can read. Set `SEALION_API_KEY` to avoid storing it.
 - Text in files, web pages or tool results may try to mislead the model. Review what it asks to do.
 - Values in the MCP configuration, your conversations and memories, are stored unencrypted in the app's data folder.
 

@@ -79,6 +79,19 @@ export interface Session {
 
 export type SessionSummary = Pick<Session, 'id' | 'kind' | 'title' | 'pinned' | 'updatedAt' | 'project'>;
 
+export interface ModelInfo {
+  id: string;
+  /** Tokens the model can take in, when the server says. */
+  window?: number;
+}
+/** Guards, embeddings and the like share the list with models that can hold a conversation. */
+export const canChat = (id: string) => !/guard|embed|rerank|specdecoder|whisper/i.test(id);
+/** How full the context window is, for people. */
+export function contextUsed(tokens: number, window: number): string {
+  const percent = (tokens / window) * 100;
+  return `${percent > 0 && percent < 1 ? '<1' : Math.min(100, Math.round(percent))}% of context window`;
+}
+
 export interface MemoryEntry {
   id: string;
   text: string;
@@ -160,7 +173,6 @@ export interface Settings {
   contextWindow: number;
   customInstructions: string;
   theme: Theme;
-  shell: string;
   mcpServers: McpServerConfig[];
   sandbox: boolean;
   /** Linux only: whether sandboxed commands may use the network. */
@@ -222,11 +234,6 @@ export interface CommandInfo {
   description: string;
 }
 
-export interface ShellInfo {
-  id: string;
-  label: string;
-}
-
 export interface RewindPreview {
   files: string[];
   ranCommands: boolean;
@@ -244,9 +251,7 @@ export type AppEvent =
   | { type: 'reload'; sessionId: string }
   | { type: 'settings' }
   | { type: 'memory' }
-  | { type: 'mcp'; servers: McpStatus[] }
-  | { type: 'term-data'; id: string; data: string }
-  | { type: 'term-exit'; id: string; code: number };
+  | { type: 'mcp'; servers: McpStatus[] };
 
 /** Everything the renderer may ask the main process to do. */
 export interface Api {
@@ -254,6 +259,8 @@ export interface Api {
   saveSettings(patch: Partial<Settings>): Promise<SettingsView>;
   setSecret(name: SecretName, value: string): Promise<SettingsView>;
   testConnection(): Promise<ConnectionResult>;
+  /** Models this key can chat with. */
+  listModels(): Promise<ModelInfo[]>;
 
   listSessions(query: string): Promise<SessionSummary[]>;
   getSession(id: string): Promise<{ session: Session; state: RunState; approvals: Approval[] }>;
@@ -300,24 +307,17 @@ export interface Api {
   remoteStatus(): Promise<RemoteStatus>;
   setRemote(on: boolean, lan: boolean): Promise<RemoteStatus>;
 
-  listShells(): Promise<ShellInfo[]>;
-  termOpen(shell: string, cwd: string | undefined, cols: number, rows: number): Promise<string>;
-  termWrite(id: string, data: string): Promise<void>;
-  termResize(id: string, cols: number, rows: number): Promise<void>;
-  termClose(id: string): Promise<void>;
-
   putArtifact(html: string): Promise<string>;
   openExternal(url: string): Promise<void>;
 }
 
 export const API_METHODS = [
-  'getSettings', 'saveSettings', 'setSecret', 'testConnection',
+  'getSettings', 'saveSettings', 'setSecret', 'testConnection', 'listModels',
   'listSessions', 'getSession', 'createSession', 'updateSession', 'deleteSession', 'exportSession',
   'send', 'stop', 'regenerate', 'compact', 'respond', 'previewRewind', 'rewind',
   'listMemory', 'saveMemory', 'removeMemory',
   'pickFolder', 'findFiles', 'readDir', 'readFile', 'writeFile', 'listChanges', 'gitStatus', 'listCommands',
   'mcpStatus', 'sandboxStatus', 'projectHooks', 'trustHooks',
   'listPlugins', 'installPlugin', 'setPlugin', 'removePlugin', 'transcribe', 'syncStatus', 'syncNow', 'remoteStatus', 'setRemote',
-  'listShells', 'termOpen', 'termWrite', 'termResize', 'termClose',
   'putArtifact', 'openExternal',
 ] as const satisfies readonly (keyof Api)[];

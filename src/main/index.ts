@@ -7,7 +7,6 @@ import { createCore } from './core.ts';
 import { writeAtomic } from './files.ts';
 import { appCsp, ARTIFACT_CSP, ARTIFACT_PRELUDE, readAsset, RemoteServer } from './remote.ts';
 import type { Vault } from './settings.ts';
-import { Terminals } from './terminal.ts';
 
 const DEV_URL = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
 const APP_ORIGIN = DEV_URL ? new URL(DEV_URL).origin : 'app://bundle';
@@ -122,13 +121,12 @@ async function main(): Promise<void> {
     nativeTheme.themeSource = theme;
   };
   applyTheme(settings.get().theme);
-  const terminals = new Terminals(core.emit);
   const artifacts = new Map<string, string>();
   serve(artifacts);
 
   const remoteFile = path.join(data, 'remote.json');
   const services: Omit<Services, 'desktop' | 'artifactUrl'> = {
-    core, terminals, artifacts,
+    core, artifacts,
     remote: () => ({ server: remote, save: (on, lan) => writeAtomic(remoteFile, JSON.stringify({ on, lan })) }),
   };
   const api = createApi({
@@ -178,7 +176,6 @@ async function main(): Promise<void> {
     if (cleaned) return;
     event.preventDefault();
     cleaned = true;
-    terminals.closeAll();
     const work = Promise.allSettled([core.close(), remote.stop()]);
     void Promise.race([work, new Promise((resolve) => setTimeout(resolve, 4000))]).then(() => app.quit());
   });

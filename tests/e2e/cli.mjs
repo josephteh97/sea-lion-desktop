@@ -1,7 +1,7 @@
-// Installs the packaged terminal client into an empty folder and uses it. Run with `npm run test:cli`.
+// Installs the pip package of the terminal agent into an empty environment and uses it. Run with `npm run test:pip`.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -11,18 +11,22 @@ const run = promisify(execFile);
 const temp = await mkdtemp(path.join(os.tmpdir(), 'sealion-cli-'));
 const release = path.resolve('release');
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
-const archive = (await readdir(release)).find((name) => name === `sea-lion-cli-${version}.tgz`);
-assert(archive, 'run "npm run package:cli" first');
-const npm = process.env.npm_execpath;
-await run(npm ? process.execPath : 'npm', [...(npm ? [npm] : []), 'install', '--prefix', temp, '--no-audit', '--no-fund', path.join(release, archive)]);
-const entry = path.join(temp, 'node_modules/sea-lion-cli/bin/sealion.js');
+const archive = path.join(release, `sealion_agent-${version}-py3-none-any.whl`);
+await access(archive).catch(() => assert.fail('run "npm run package:pip" first'));
+const windows = process.platform === 'win32';
+await run('python', ['-m', 'venv', path.join(temp, 'env')]);
+const programs = path.join(temp, 'env', windows ? 'Scripts' : 'bin');
+await run(path.join(programs, 'python'), ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', archive]);
+const entry = path.join(programs, 'sealion');
 
 const api = await startFakeApi((body) =>
   body.messages.at(-1).role === 'tool' ? { text: 'Created it.' } : { tools: [{ name: 'Write', args: { path: 'made.txt', content: 'by cli' } }] });
-const env = { ...process.env, SEALION_DATA_DIR: path.join(temp, 'data') };
+// Only the Node.js that pip installed may be used.
+const PATH = (process.env.PATH ?? '').split(path.delimiter).filter((dir) => dir !== path.dirname(process.execPath)).join(path.delimiter);
+const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')), PATH, SEALION_DATA_DIR: path.join(temp, 'data') };
 const project = await mkdtemp(path.join(temp, 'project-'));
 const cli = (args, input = '') => new Promise((resolve) => {
-  const child = spawn(process.execPath, [entry, ...args], { cwd: project, env });
+  const child = spawn(entry, args, { cwd: project, env });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => (output += data));
   child.on('close', (code) => resolve({ code, output }));
@@ -44,7 +48,10 @@ try {
   assert.deepEqual([made.code, made.output.trim()], [0, 'Created it.']);
   assert.equal(await readFile(path.join(project, 'made.txt'), 'utf8'), 'by cli');
 
-  const server = spawn(process.execPath, [entry, 'serve', '--port', '0'], { cwd: project, env });
+  // Leaving right after a request once crashed Node on Windows, though not every time.
+  for (let i = 0; i < 8; i++) assert.deepEqual(await cli(['-p', 'again', '--mode', 'edits']).then((r) => [r.code, r.output.trim()]), [0, 'Created it.']);
+
+  const server = spawn(entry, ['serve', '--port', '0'], { cwd: project, env });
   const link = await new Promise((resolve, reject) => {
     let output = '';
     server.stdout.on('data', (data) => {
@@ -57,13 +64,17 @@ try {
   const login = await fetch(`${link.origin}/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: link.origin }, body: JSON.stringify({ token: link.hash.slice(1) }) });
   const page = await fetch(link.origin, { headers: { Cookie: login.headers.get('set-cookie') } });
   assert.match(await page.text(), /<div id="root">/);
-  const shells = await fetch(`${link.origin}/api`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: link.origin, Cookie: login.headers.get('set-cookie') }, body: JSON.stringify({ method: 'listShells', args: [] }) });
-  assert((await shells.json()).ok.length > 0, 'terminals should be available');
+  const call = await fetch(`${link.origin}/api`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: link.origin, Cookie: login.headers.get('set-cookie') }, body: JSON.stringify({ method: 'listModels', args: [] }) });
+  assert.equal((await call.json()).ok.length, 1);
+  const shell = await fetch(`${link.origin}/api`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: link.origin, Cookie: login.headers.get('set-cookie') }, body: JSON.stringify({ method: 'termOpen', args: [] }) });
+  assert.equal(shell.status, 400, 'shells must not be offered');
   server.removeAllListeners('close');
   const closed = new Promise((resolve) => server.once('close', resolve));
-  server.kill();
+  // On Windows the launcher and the agent are separate processes.
+  if (windows) await run('taskkill', ['/PID', String(server.pid), '/T', '/F']);
+  else server.kill();
   await closed;
-  console.log('Terminal client test passed.');
+  console.log('Terminal agent test passed.');
 } finally {
   api.close();
   await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});

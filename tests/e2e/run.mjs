@@ -28,7 +28,7 @@ const api = await startFakeApi((body) => {
   if (text.includes('Go ahead with the plan')) return { text: 'The ferry is booked.' };
   if (text.includes('Remember that')) return { tools: [{ name: 'Remember', args: { text: 'Lives in Medan' } }] };
   return { text: 'Halo! Ada yang bisa saya bantu?' };
-}, undefined, (body) => {
+}, ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus', { id: 'aisingapore/Gemma-SEA-LION-v4-27B-IT', max_model_len: 1000 }, 'aisingapore/SEA-Guard'], (body) => {
   const text = body.messages[1].content;
   return text.includes('Make a page') ? 'City Table Page' : text.includes('telefon') ? 'Sapaan Telefon' : text.includes('trip') ? 'Island Trip Plan' : 'Other Topic';
 });
@@ -124,6 +124,22 @@ try {
     await page.waitForFunction(() => document.querySelector('select[aria-label="Mode"]').value === 'plan');
   });
 
+  await step('the context in use is shown, and models can be switched', async () => {
+    assert.equal(await page.getByRole('button', { name: 'Terminal' }).count(), 0);
+    await page.getByText('<1% of context window').waitFor();
+    const model = page.getByLabel('Model', { exact: true });
+    assert.deepEqual(await model.locator('option').allInnerTexts(), ['SEA-LION v5 397B', 'Gemma-SEA-LION-v4-27B-IT']);
+    await model.selectOption({ label: 'Gemma-SEA-LION-v4-27B-IT' });
+    await page.getByText('10% of context window').waitFor();
+    await page.getByLabel('Mode', { exact: true }).selectOption('ask');
+    await box().fill('Halo');
+    await box().press('Enter');
+    await page.getByText('Ada yang bisa saya bantu?').waitFor();
+    assert.equal(api.requests.findLast((r) => !/^You name/.test(r.messages[0].content)).model, 'aisingapore/Gemma-SEA-LION-v4-27B-IT');
+    await shot('3d-models');
+    await model.selectOption('auto');
+  });
+
   await step('memories are saved, shown and edited', async () => {
     await page.getByRole('button', { name: 'New chat' }).click();
     assert.equal(await page.getByLabel('Mode', { exact: true }).inputValue(), 'ask', 'planning is for one chat');
@@ -190,21 +206,6 @@ try {
     await box().fill('');
   });
 
-  await step('the terminal runs a real shell and shares output', async () => {
-    await page.getByRole('button', { name: 'Terminal' }).last().click();
-    await page.locator('.xterm-helper-textarea').waitFor({ state: 'attached' });
-    const rows = page.locator('.xterm-rows');
-    await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.trim());
-    await page.locator('.term-host').click();
-    await page.keyboard.type('echo "sum-$((40+2))"');
-    await page.keyboard.press('Enter');
-    await rows.getByText('sum-42', { exact: false }).last().waitFor();
-    assert.match(await rows.innerText(), /demo.project/);
-    await shot('6-terminal');
-    await page.getByRole('button', { name: 'Add to prompt' }).click();
-    assert.match(await box().inputValue(), /sum-42/);
-    await box().fill('');
-  });
 
   await step('a phone-sized browser can take over a conversation', async () => {
     const { links } = (await page.evaluate(async () => (await window.bridge.call('setRemote', [true, false])).ok));
@@ -229,6 +230,9 @@ try {
     await phone.getByText('Ada yang bisa saya bantu?').waitFor();
     assert.equal(await phone.getByLabel('Mode', { exact: true }).inputValue(), 'auto');
     assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the controls must fit the screen');
+    const [send, composer] = await phone.evaluate(() => ['.send', '.composer'].map((s) => document.querySelector(s).getBoundingClientRect().right));
+    assert(composer - send < 24, 'the send button belongs at the right edge');
+    assert(await phone.evaluate(() => document.querySelector('#model').offsetWidth) > 180, 'the model name must be readable');
     await shot('8-phone', phone);
     await phone.getByRole('button', { name: 'Open menu' }).click();
     await phone.getByRole('button', { name: 'City Table Page', exact: true }).click();
@@ -258,30 +262,11 @@ try {
     assert(!JSON.stringify(settings).includes('sk-search-secret'));
   });
 
-  await step('closing a terminal stops what runs in it', async () => {
-    const beat = path.join(temp, 'beat');
-    await writeFile(path.join(project, 'beat.cjs'), `setInterval(() => require('fs').writeFileSync(${JSON.stringify(beat)}, String(Date.now())), 50)`);
-    await page.locator('.term-host').click();
-    await page.keyboard.type('node beat.cjs');
-    await page.keyboard.press('Enter');
-    const read = () => readFile(beat, 'utf8').catch(() => '');
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    for (let i = 0; i < 100 && !(await read()); i++) await pause(100);
-    assert(await read(), 'the program should have started');
-    await page.getByRole('button', { name: 'Close terminal 1' }).click();
-    await pause(2000);
-    const before = await read();
-    await pause(500);
-    assert.equal(await read(), before, 'the program should have stopped');
-  });
 
   await step('history and the key survive a restart', async () => {
     await box().fill('Halo');
     await box().press('Enter');
     await page.getByText('Ada yang bisa saya bantu?').waitFor();
-    // Leave a terminal open, since quitting has to close it.
-    await page.keyboard.press('Control+Backquote');
-    await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.trim());
     await app.close();
     app = await launch();
     page = await app.firstWindow();

@@ -33,6 +33,11 @@ describe('terminal client', () => {
     await expect(stat(path.join(t.root, 'a.txt'))).rejects.toThrow();
     await t.after('[n]o', 'y');
     await t.after('Finished.');
+    await t.after('<1% of context window · Qwen-SEA-LION-v5-397B-A17B-Plus');
+    await t.after('> ', '/model');
+    await t.after('1  aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus (current)');
+    await t.after('> ', '/model nothing');
+    await t.after('There is no model "nothing"');
     expect(await readFile(path.join(t.root, 'a.txt'), 'utf8')).toBe('new line');
     await t.after('> ', '/diff');
     await t.after('a.txt (added)');

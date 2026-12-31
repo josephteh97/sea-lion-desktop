@@ -2,7 +2,7 @@ import { ArrowUp, Brain, Paperclip, Square, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CHAT_MODES, EFFORT_NAMES, MODE_NAMES, type Attachment, type CommandInfo, type Effort, type Mode } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
-import { attempt, get, goHome, openProject, sendPrompt, set, setMode, toast, useApp } from '../state.ts';
+import { attempt, get, goHome, openProject, refreshModels, sendPrompt, set, setMode, toast, useApp } from '../state.ts';
 import { stopCurrent } from './SessionView.tsx';
 import { DictateButton } from './Voice.tsx';
 
@@ -25,9 +25,8 @@ const BUILT_IN: (CommandInfo & { code?: boolean; run(): unknown })[] = [
   { name: 'effort', description: 'Think more or less: Off, Low, Medium, High', run: () => document.querySelector<HTMLSelectElement>('#effort')?.focus() },
   { name: 'memory', description: 'See and change what is remembered', run: () => set({ dialog: 'settings' }) },
   { name: 'diff', description: 'Show the files changed in this session', code: true, run: () => set({ panel: 'changes' }) },
-  { name: 'terminal', description: 'Show or hide the terminal', run: () => set({ drawer: !get().drawer }) },
   { name: 'export', description: 'Save this conversation as Markdown', run: () => get().session && api.exportSession(get().session!.id) },
-  { name: 'model', description: 'Choose a model', run: () => set({ dialog: 'settings' }) },
+  { name: 'model', description: 'Choose a model', run: () => document.querySelector<HTMLSelectElement>('#model')?.focus() },
   { name: 'plugins', description: 'Manage plugins', run: () => set({ dialog: 'settings' }) },
   { name: 'mcp', description: 'Manage MCP servers', run: () => set({ dialog: 'settings' }) },
   { name: 'help', description: 'Show commands and shortcuts', run: () => set({ dialog: 'help' }) },
@@ -174,8 +173,11 @@ export function Composer() {
     }
   }
 
-  const used = Math.min(100, Math.round(((session?.usedTokens ?? 0) / settings.contextWindow) * 100));
-  const model = settings.model === 'auto' ? 'SEA-LION v5 397B' : settings.model.split('/').pop();
+  const listed = useApp((s) => s.models);
+  const flagships = listed.filter((m) => /sea-lion-v5-397b/i.test(m.id));
+  // The first entry already stands for the flagship, unless there are several builds to choose from.
+  const others = listed.filter((m) => flagships.length > 1 || !flagships.includes(m));
+  const models = [...new Set([...others.map((m) => m.id), ...(settings.model === 'auto' ? [] : [settings.model])])];
   return (
     <div
       className="composer" data-over={over}
@@ -224,8 +226,14 @@ export function Composer() {
           </select>
         </label>
         <span className="spacer" />
-        {used > 0 && <span className="quiet" title={`${session!.usedTokens.toLocaleString()} of ${settings.contextWindow.toLocaleString()} tokens`}>{used}% context</span>}
-        <button className="link quiet model" onClick={() => set({ dialog: 'settings' })}>{model}</button>
+        <select
+          id="model" className="model" aria-label="Model" title={`Model: ${settings.model === 'auto' ? 'SEA-LION v5 397B, found automatically' : settings.model}`} value={settings.model}
+          onFocus={() => { if (!listed.length) void refreshModels(); }}
+          onChange={(e) => void attempt(api.saveSettings({ model: e.target.value }).then((next) => set({ settings: next })))}
+        >
+          <option value="auto">SEA-LION v5 397B</option>
+          {models.map((id) => <option key={id} value={id}>{id.split('/').pop()}</option>)}
+        </select>
         {busy && !text.trim()
           ? <button className="send" onClick={stopCurrent} aria-label="Stop"><Square size={14} fill="currentColor" /></button>
           : <button className="send" onClick={submit} disabled={!text.trim() && !files.length} aria-label="Send"><ArrowUp size={18} /></button>}

@@ -7,10 +7,6 @@ files:
   - '!out/main/cli.js'
   - build/icon.png
   - package.json
-  - '!node_modules/@lydell/*/**/*.pdb'
-asarUnpack:
-  - node_modules/@lydell/**
-# Only node-pty is needed at run time and it ships prebuilt binaries.
 npmRebuild: false
 electronFuses:
   runAsNode: false
@@ -37,7 +33,7 @@ deb:
 linux:
   icon: build/icon.png
   category: Development
-  synopsis: Chat, coding agent and terminal for SEA-LION
+  synopsis: Chat and coding agent for SEA-LION
   artifactName: SEA-LION-Desktop-${version}-${arch}.${ext}
   target:
     - { target: AppImage, arch: x64 }

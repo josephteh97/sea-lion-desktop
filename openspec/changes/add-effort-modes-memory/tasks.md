@@ -16,4 +16,4 @@
 ## 3. Finish
 
 - [x] 3.1 Update the documentation, including what the sandbox is
-- [ ] 3.2 Run all checks on Windows and Linux in CI; verify both pass
+- [x] 3.2 Run all checks on Windows and Linux in CI; verify both pass

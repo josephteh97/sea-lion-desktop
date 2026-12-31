@@ -1,17 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
-import type { Api, HookEvent, Session, Settings } from '../shared/types.ts';
+import { canChat, type Api, type HookEvent, type Session, type Settings } from '../shared/types.ts';
 import { resolveTarget, type Target } from './agent/permissions.ts';
 import { commandDir, git, isBinary, listCommands, listFiles, rankFiles } from './agent/project.ts';
 import { hash } from './files.ts';
 import { HOOK_EVENTS } from './hooks.ts';
 import type { Core } from './core.ts';
-import { listModels, resolveFlagship } from './llm.ts';
+import { resolveFlagship } from './llm.ts';
 import type { RemoteServer } from './remote.ts';
 import { transcribe } from './services.ts';
 import { toMarkdown } from './store.ts';
-import type { Terminals } from './terminal.ts';
 
 /** What each front end provides for itself. */
 export interface Desktop {
@@ -23,7 +22,6 @@ export interface Desktop {
 
 export interface Services {
   core: Core;
-  terminals: Pick<Terminals, 'shells' | 'open' | 'write' | 'resize' | 'close'>;
   artifacts: Map<string, string>;
   artifactUrl(key: string): string;
   /** Absent where the server is run in some other way. */
@@ -70,13 +68,13 @@ const settingsPatch = z.object({
   searchProvider: z.enum(['none', 'tavily', 'brave', 'searxng']), searchUrl: z.union([z.literal(''), z.url()]),
   voiceUrl: z.union([z.literal(''), z.url()]), voiceModel: z.string().max(200), syncFolder: z.string().max(4_096),
   baseUrl: z.url(), model: z.string().min(1).max(300), effort: z.enum(['off', 'low', 'medium', 'high']), autoTitle: z.boolean(), memory: z.boolean(), maxTokens: z.number(), contextWindow: z.number(),
-  customInstructions: z.string().max(50_000), theme: z.enum(['system', 'light', 'dark']), shell: z.string().max(1_000),
+  customInstructions: z.string().max(50_000), theme: z.enum(['system', 'light', 'dark']),
   mcpServers: z.array(mcpServer).max(50).refine((l) => new Set(l.map((s) => s.name)).size === l.length, 'Server names must be unique.'),
 }).partial();
 
 /** Implements the renderer's API. Arguments come from an untrusted process, so each is checked here. */
 export function createApi(services: Services): Api {
-  const { core, terminals, artifacts, desktop } = services;
+  const { core, artifacts, desktop } = services;
   const { settings, store, runner, mcp, plugins } = core;
 
   const projectOf = (sessionId: string): { session: Session; root: string } => {
@@ -95,7 +93,7 @@ export function createApi(services: Services): Api {
     async saveSettings(patch) {
       const before = settings.get();
       const view = await settings.save(settingsPatch.parse(patch) as Partial<Settings>);
-      runner.resetModel();
+      if (view.baseUrl !== before.baseUrl) runner.resetModels();
       if (view.theme !== before.theme) desktop.applyTheme(view.theme);
       if (patch.mcpServers) void core.syncServers();
       if (before.sandbox && !view.sandbox) await core.sandbox.release();
@@ -104,14 +102,16 @@ export function createApi(services: Services): Api {
       return view;
     },
     async setSecret(name, value) {
-      runner.resetModel();
       const view = await settings.setSecret(secretName.parse(name), z.string().max(1_000).parse(value));
+      if (name === 'api') runner.resetModels();
+      core.emit({ type: 'settings' });
       if (name === 'sync') await core.startSync();
       return view;
     },
     async testConnection() {
       try {
-        const models = await listModels(core.endpoint());
+        runner.resetModels();
+        const models = (await runner.models()).map((m) => m.id);
         const { model } = settings.get();
         const resolved = model === 'auto' ? resolveFlagship(models) : models.includes(model) ? model : null;
         return { ok: true, models, resolved };
@@ -119,6 +119,8 @@ export function createApi(services: Services): Api {
         return { ok: false, models: [], resolved: null, error: (error as Error).message };
       }
     },
+
+    listModels: async () => (await runner.models()).filter((m) => canChat(m.id)),
 
     listSessions: async (query) => store.list(z.string().max(500).parse(query)),
     async getSession(sessionId) {
@@ -244,12 +246,6 @@ export function createApi(services: Services): Api {
       await save(on, lan);
       return server.status();
     },
-
-    listShells: async () => terminals.shells(),
-    termOpen: async (shell, cwd, cols, rows) => terminals.open(String(shell), cwd, Number(cols) || 80, Number(rows) || 24),
-    termWrite: async (term, data) => terminals.write(term, String(data)),
-    termResize: async (term, cols, rows) => terminals.resize(term, Number(cols), Number(rows)),
-    termClose: async (term) => terminals.close(term),
 
     async putArtifact(html) {
       const key = randomUUID();

@@ -1,6 +1,6 @@
 import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { EFFORT_NAMES, type AppEvent, type Approval, type AssistantMessage, type Effort, type Mode, type Session, type ToolRun } from '../shared/types.ts';
+import { canChat, contextUsed, EFFORT_NAMES, type AppEvent, type Approval, type AssistantMessage, type Effort, type Mode, type Session, type ToolRun } from '../shared/types.ts';
 import { commandDir, listCommands } from '../main/agent/project.ts';
 import type { Core } from '../main/core.ts';
 
@@ -40,7 +40,7 @@ const HELP = `Commands
   /compact     summarise earlier messages to free up space
   /clear       start a new session
   /resume      list and reopen earlier sessions in this folder
-  /model       show or change the model
+  /model [number or name]  list the models your key can use, or switch
   /init        write SEALION.md for this project
   /exit        leave
 Mention files with @path. End a line with \\ to continue on the next. Ctrl+C stops the agent.`;
@@ -196,6 +196,8 @@ export class Client {
     try {
       await this.core.runner.send(this.session.id, text, []);
       await done;
+      const model = await this.core.runner.model();
+      this.line(this.dim(`${contextUsed(this.session.usedTokens, await this.core.runner.window(model))} · ${plain(model.split('/').pop()!)}`));
     } catch (error) {
       this.line(this.style(31, plain((error as Error).message)));
     } finally {
@@ -348,11 +350,19 @@ export class Client {
         return true;
       }
       case '/model':
-        if (argument) {
-          await settings.save({ model: argument });
-          runner.resetModel();
+        try {
+          const models = (await runner.models()).map((m) => m.id).filter(canChat);
+          if (argument) {
+            const choice = argument === 'auto' ? argument : (models[Number(argument) - 1] ?? models.find((m) => m === argument || m.split('/').pop() === argument));
+            if (!choice) throw new Error(`There is no model "${argument}".`);
+            await settings.save({ model: choice });
+          }
+          const current = await runner.model();
+          if (!argument) models.forEach((m, i) => this.line(`${String(i + 1).padStart(3)}  ${plain(m)}${m === current ? ' (current)' : ''}`));
+          this.line(`Model: ${plain(current)}`);
+        } catch (error) {
+          this.line(plain((error as Error).message));
         }
-        this.line(`Model: ${await runner.model().catch((error: Error) => plain(error.message))}`);
         return true;
       default:
         return false;

@@ -54,7 +54,7 @@ export function RewindDialog({ messageId }: { messageId: string }) {
 
 const SHORTCUTS = [
   ['Enter', 'Send'], ['Shift+Enter', 'New line'], ['Esc', 'Stop the response'], ['Shift+Tab', 'Change mode'],
-  ['Ctrl+N', 'New chat'], ['Ctrl+O', 'Open a project folder'], ['Ctrl+`', 'Show or hide the terminal'], ['Ctrl+,', 'Settings'],
+  ['Ctrl+N', 'New chat'], ['Ctrl+O', 'Open a project folder'], ['Ctrl+,', 'Settings'],
   ['@', 'Mention a project file'], ['/', 'Commands'],
 ];
 

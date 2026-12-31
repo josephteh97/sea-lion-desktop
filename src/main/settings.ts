@@ -21,7 +21,6 @@ export const DEFAULTS: Settings = {
   contextWindow: 262_144,
   customInstructions: '',
   theme: 'system',
-  shell: '',
   mcpServers: [],
   sandbox: true,
   sandboxNetwork: true,
