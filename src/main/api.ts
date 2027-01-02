@@ -114,7 +114,7 @@ export function createApi(services: Services): Api {
         const models = (await runner.models()).map((m) => m.id);
         const { model } = settings.get();
         const resolved = model === 'auto' ? resolveFlagship(models) : models.includes(model) ? model : null;
-        return { ok: true, models, resolved };
+        return { ok: true, models: models.filter(canChat), resolved };
       } catch (error) {
         return { ok: false, models: [], resolved: null, error: (error as Error).message };
       }

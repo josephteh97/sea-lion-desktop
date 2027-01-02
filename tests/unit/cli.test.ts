@@ -6,14 +6,14 @@ import { Client, plain, runOnce } from '../../src/cli/client.ts';
 import type { Mode } from '../../src/shared/types.ts';
 import { fakeApi, tempDir, testCore, until, type Reply } from './helpers.ts';
 
-async function setup(replies: Reply[], mode: Mode = 'ask') {
+async function setup(replies: Reply[], mode: Mode = 'ask', tty = false, models?: string[]) {
   const root = await tempDir();
-  const api = await fakeApi(replies);
+  const api = await fakeApi(replies, models);
   const core = await testCore({ baseUrl: api.baseUrl });
   const [input, output] = [new PassThrough(), new PassThrough()];
   let screen = '';
   output.setEncoding('utf8').on('data', (text) => (screen += text));
-  const client = new Client(core, { input, output, tty: false, color: false }, root, undefined, mode);
+  const client = new Client(core, { input, output, tty, color: false }, root, undefined, mode);
   /** Waits for text to appear after what was already seen, then types a line. */
   let seen = 0;
   const after = async (text: string, line?: string) => {
@@ -33,7 +33,8 @@ describe('terminal client', () => {
     await expect(stat(path.join(t.root, 'a.txt'))).rejects.toThrow();
     await t.after('[n]o', 'y');
     await t.after('Finished.');
-    await t.after('<1% of context window · Qwen-SEA-LION-v5-397B-A17B-Plus');
+    await t.after('<1% of context used · Qwen-SEA-LION-v5-397B-A17B-Plus');
+    await t.after('Tokens: 160 input, 40 output. This session: 160 input, 40 output');
     await t.after('> ', '/model');
     await t.after('1  aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus (current)');
     await t.after('> ', '/model nothing');
@@ -47,6 +48,37 @@ describe('terminal client', () => {
     await t.after('Rewound');
     await expect(stat(path.join(t.root, 'a.txt'))).rejects.toThrow();
     await t.after('> ', '/exit');
+    await t.done;
+  });
+
+  it('chooses a model with the arrow keys', async () => {
+    const names = ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus', 'aisingapore/Gemma', 'aisingapore/Llama', 'aisingapore/SEA-Guard', 'BAAI/bge-m3'];
+    const t = await setup([{ text: 'Halo.' }], 'ask', true, names);
+    const model = () => t.core.settings.get().model;
+    await t.after(' v0.0.0-test in ');
+    await t.after('> ', '/model\r');
+    await t.after('› aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus (current)');
+    expect(t.screen()).not.toMatch(/SEA-Guard|bge/);
+    t.input.write('\x1b[B');
+    await t.after('› aisingapore/Gemma');
+    t.input.write('\x1b[B');
+    await t.after('› aisingapore/Llama');
+    expect(model()).toBe('auto');
+    t.input.write('\r');
+    await t.after('Model: aisingapore/Llama');
+    expect(model()).toBe('aisingapore/Llama');
+    // Up from the first entry wraps to the last, and Ctrl+C leaves the choice alone.
+    await t.after('> ', '/model\r');
+    await t.after('› aisingapore/Llama (current)');
+    t.input.write('\x1b[A');
+    await t.after('› aisingapore/Gemma');
+    t.input.write('\x03');
+    await t.after('Model: aisingapore/Llama');
+    // Typing works again, and none of the keys above ended up in the message.
+    await t.after('> ', 'hi\r');
+    await t.after('Halo.');
+    expect(t.api.requests.at(-1).messages.at(-1).content).toBe('hi');
+    await t.after('> ', '/exit\r');
     await t.done;
   });
 

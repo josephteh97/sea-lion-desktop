@@ -149,8 +149,6 @@ async function main(): Promise<number> {
   }
 }
 
-declare const __APP_VERSION__: string;
-
 /**
  * Leaves as soon as nothing is running. Node on Windows can crash if it is told to exit while a
  * network request is still closing, so forcing it is only the fallback for idle connections.

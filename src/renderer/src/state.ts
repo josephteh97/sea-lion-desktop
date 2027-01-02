@@ -80,7 +80,7 @@ export function start(): void {
       case 'meta':
         if (session?.id === event.sessionId) {
           set({ session: {
-            ...session, mode: event.mode, todos: event.todos, usedTokens: event.usedTokens,
+            ...session, mode: event.mode, todos: event.todos, usedTokens: event.usedTokens, spent: event.spent,
           } });
         }
         break;

@@ -6,7 +6,7 @@ import type {
   AppEvent, Approval, AssistantMessage, Attachment, Decision, FileChange, HookEvent, Message, ModelInfo, RewindPreview, RunState, Session, Settings, ToolRun,
 } from '../../shared/types.ts';
 import { isMissing } from '../files.ts';
-import { ApiError, chat, listModels, resolveFlagship, type ChatRequest, type Endpoint, type WireMessage } from '../llm.ts';
+import { ApiError, chat, listModels, resolveFlagship, type ChatRequest, type ChatResult, type Endpoint, type WireMessage } from '../llm.ts';
 import { runHooks, type Hook } from '../hooks.ts';
 import type { McpManager } from '../mcp.ts';
 import type { Memory } from '../memory.ts';
@@ -80,7 +80,7 @@ export class Runner {
   private emitMeta(session: Session): void {
     this.deps.emit({
       type: 'meta', sessionId: session.id, mode: session.mode, todos: session.todos,
-      usedTokens: session.usedTokens, compacted: !!session.compaction,
+      usedTokens: session.usedTokens, spent: session.spent, compacted: !!session.compaction,
     });
   }
 
@@ -245,6 +245,17 @@ export class Runner {
     }
   }
 
+  /** Sends a request and adds what it used to the conversation's total. */
+  private async chat(session: Session, request: ChatRequest): Promise<ChatResult> {
+    const result = await chat(this.deps.endpoint(), request);
+    if (result.spent) {
+      const { input, output } = session.spent ?? { input: 0, output: 0 };
+      session.spent = { input: input + result.spent.input, output: output + result.spent.output };
+      this.emitMeta(session);
+    }
+    return result;
+  }
+
   /** Names a conversation by its topic. A failure changes nothing, and the next answer tries again. */
   private async name(session: Session): Promise<void> {
     const { id } = session;
@@ -256,16 +267,17 @@ export class Runner {
     const asked = questions(session);
     try {
       let reply = '';
-      await chat(this.deps.endpoint(), {
+      await this.chat(session, {
         model: await this.model(), messages: titleRequest(session), effort: 'off', maxTokens: 256, attempts: 1,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]), onText: (delta) => (reply += delta),
       });
       const title = cleanTitle(reply);
-      // The conversation may have been renamed, deleted or replaced by a synced copy meanwhile.
-      if (!title || session.renamed || this.deps.store.get(id) !== session) return;
+      // The conversation may have been deleted or replaced by a synced copy meanwhile.
+      if (this.deps.store.get(id) !== session) return;
+      this.deps.store.touch(session);
+      if (!title || session.renamed) return;
       session.titled = asked;
       session.title = title;
-      this.deps.store.touch(session);
       this.deps.emit({ type: 'session', session: summarize(session) });
     } catch {
       // The name is a convenience.
@@ -349,7 +361,7 @@ export class Runner {
       onWait: (seconds, reason) => this.setState(session.id, 'running', `${reason}. Retrying in ${Math.ceil(seconds)}s`),
     };
     try {
-      return await chat(this.deps.endpoint(), request);
+      return await this.chat(session, request);
     } finally {
       clearTimeout(timer);
       if (this.of(session.id).detail) this.setState(session.id, 'running');
@@ -519,7 +531,7 @@ export class Runner {
       let text = '';
       const last = step === RESEARCH_STEPS - 1;
       if (last) messages.push({ role: 'user', content: 'Stop investigating and report what you have found.' });
-      const { toolCalls } = await chat(this.deps.endpoint(), {
+      const { toolCalls } = await this.chat(session, {
         model: await this.model(), messages, tools: last ? undefined : toolSchemas((name) => RESEARCH_TOOLS.includes(name)),
         effort: 'off', maxTokens: this.deps.settings().maxTokens, signal, onText: (delta) => (text += delta),
         onWait: (seconds, reason) => this.setState(session.id, 'running', `${reason}. Retrying in ${Math.ceil(seconds)}s`),
@@ -555,7 +567,7 @@ export class Runner {
     this.setState(session.id, 'running', 'Summarising earlier messages');
     const upTo = session.messages.slice(0, session.messages.indexOf(covered) + 1);
     let summary = '';
-    await chat(this.deps.endpoint(), {
+    await this.chat(session, {
       model: await this.model(),
       messages: [
         { role: 'system', content: await systemPrompt(session, this.deps.settings()) },

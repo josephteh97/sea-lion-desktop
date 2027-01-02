@@ -1,4 +1,4 @@
-import type { Effort, ModelInfo } from '../shared/types.ts';
+import type { Effort, ModelInfo, Spent } from '../shared/types.ts';
 
 export interface WireToolCall {
   id: string;
@@ -48,6 +48,8 @@ export interface ChatResult {
   toolCalls: { id: string; name: string; args: string }[];
   finishReason: string;
   usedTokens: number;
+  /** Missing if the server does not say. */
+  spent?: Spent;
 }
 
 export class ApiError extends Error {
@@ -195,6 +197,7 @@ async function attempt(endpoint: Endpoint, request: ChatRequest, budget: boolean
   const calls: { id: string; name: string; args: string }[] = [];
   let finishReason = '';
   let usedTokens = 0;
+  let spent: Spent | undefined;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
     if (!data) continue;
@@ -206,6 +209,8 @@ async function attempt(endpoint: Endpoint, request: ChatRequest, budget: boolean
     }
     if (event.error) throw new ApiError(event.error.message ?? 'The server reported an error.', Number(event.error.code) || 500);
     if (event.usage?.total_tokens) usedTokens = event.usage.total_tokens;
+    // Servers that report while streaming send running totals, so the last one counts.
+    if (event.usage?.prompt_tokens) spent = { input: event.usage.prompt_tokens, output: event.usage.completion_tokens ?? 0 };
     const choice = event.choices?.[0];
     if (!choice) continue;
     const delta = choice.delta ?? {};
@@ -233,6 +238,7 @@ async function attempt(endpoint: Endpoint, request: ChatRequest, budget: boolean
     toolCalls: calls.filter((c) => c?.name).map((c) => ({ ...c, id: c.id || crypto.randomUUID() })),
     finishReason,
     usedTokens,
+    spent,
   };
 }
 
@@ -252,7 +258,8 @@ export async function chat(endpoint: Endpoint, request: ChatRequest): Promise<Ch
     } catch (error) {
       request.signal.throwIfAborted();
       const status = error instanceof ApiError ? error.status : 0;
-      if (budget && !started && (status === 400 || status === 422)) {
+      // Some SEA-LION models answer 500 instead, naming the field.
+      if (budget && !started && (status === 400 || status === 422 || /thinking_token_budget|reasoning_effort/.test((error as Error).message))) {
         budget = false;
         rejected = true;
         tries--;

@@ -46,6 +46,13 @@ describe('chat', () => {
     expect({ text, reasoning }).toEqual({ text: 'ok', reasoning: 'hmm' });
     expect(result.toolCalls.map((c) => [c.name, JSON.parse(c.args)])).toEqual([['A', { x: 1 }], ['B', { y: 'é' }]]);
     expect(result.usedTokens).toBe(42);
+    expect(result.spent).toEqual({ input: 22, output: 20 });
+  });
+
+  it('drops the thinking budget at once when the server fails with 500 because of it', async () => {
+    const api = await fakeApi((body) => (body.thinking_token_budget ? { status: 500, message: 'thinking_token_budget is set but reasoning_config is not configured' } : { text: 'ok' }));
+    for (let i = 0; i < 2; i++) await chat(endpoint(api.baseUrl), request({ effort: 'low', attempts: 1 }));
+    expect(api.requests.map((r) => 'thinking_token_budget' in r)).toEqual([true, false, false]);
   });
 
   it('drops the thinking budget for a server that rejects it, and remembers that', async () => {

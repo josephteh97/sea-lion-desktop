@@ -32,7 +32,7 @@ This is an independent project. It is not made or endorsed by AI Singapore, Anth
 
 **Memory.** The agent remembers lasting facts and preferences, and can look up your earlier conversations. See, edit or turn it off in Settings.
 
-**Models.** Switch between the models your SEA-LION key can use, next to the message box. The choice applies from the next message. Every conversation shows how much of the context window it uses.
+**Models.** Switch between the models your SEA-LION key can use, next to the message box. The choice applies from the next message. Or type `/model`, move with the arrow keys and press Enter. The blue ring at the top of a conversation shows how much of the context window it uses; point at it for the numbers, including the input and output tokens the conversation has used.
 
 **Everywhere else.** Dictation and reading aloud, encrypted sync between devices, and a browser and phone interface served from your own machine.
 
@@ -50,7 +50,7 @@ For Linux, including machines without a desktop. It brings its own Node.js. Inst
 
 ```sh
 sudo apt install bubblewrap pipx
-pipx install ./sealion_agent-0.3.0-py3-none-any.whl
+pipx install ./sealion_agent-0.3.1-py3-none-any.whl
 sealion login
 cd my-project && sealion
 ```
@@ -102,7 +102,7 @@ npm run dev
 | `npm run package:pip` | Pip package of the terminal agent, in `release/` |
 | `npm run package:linux` | AppImage and deb, in `release/`. Run it on Linux |
 
-Pushing a tag such as `v0.3.0` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
+Pushing a tag such as `v0.3.1` makes CI build all packages and attach them to a draft release. Packages are not code-signed, so Windows SmartScreen warns on first start.
 
 ## The sandbox
 

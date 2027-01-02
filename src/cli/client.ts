@@ -40,7 +40,7 @@ const HELP = `Commands
   /compact     summarise earlier messages to free up space
   /clear       start a new session
   /resume      list and reopen earlier sessions in this folder
-  /model [number or name]  list the models your key can use, or switch
+  /model       choose a model with the arrow keys and Enter (or /model <name>)
   /init        write SEALION.md for this project
   /exit        leave
 Mention files with @path. End a line with \\ to continue on the next. Ctrl+C stops the agent.`;
@@ -167,6 +167,49 @@ export class Client {
     else if (line !== null) this.lines.push(line);
   }
 
+  /** Lets the user move through a list with the arrow keys. Undefined means nothing was chosen. */
+  private pick(title: string, items: string[], start: number): Promise<number | undefined> {
+    const { input, output } = this.terminal;
+    const { columns = 80, rows = 24 } = output as Partial<NodeJS.WriteStream>;
+    // Longer lists scroll, because lines that have left the screen cannot be redrawn.
+    const height = Math.max(1, Math.min(items.length, rows - 3));
+    let at = Math.max(0, start);
+    let top = 0;
+    const draw = () => {
+      top = Math.min(Math.max(top, at - height + 1), at);
+      for (let i = top; i < top + height; i++) {
+        const text = `${i === at ? '›' : ' '} ${items[i]}`.slice(0, columns - 1);
+        this.write(`\x1b[2K${i === at ? this.style(36, text) : text}\n`);
+      }
+    };
+    this.line(this.dim(title));
+    draw();
+    // Readline would put the same keys into the message being typed.
+    const editing = input.listeners('keypress') as ((...args: unknown[]) => void)[];
+    input.removeAllListeners('keypress');
+    return new Promise((resolve) => {
+      const finish = (choice?: number) => {
+        input.removeListener('keypress', press);
+        for (const listener of editing) input.on('keypress', listener);
+        this.waiting = undefined;
+        this.write(`\x1b[${height + 1}A\x1b[J`);
+        resolve(choice);
+      };
+      const press = (_: string | undefined, key: readline.Key) => {
+        const step = key.name === 'down' ? 1 : key.name === 'up' ? -1 : 0;
+        if (step) {
+          at = (at + step + items.length) % items.length;
+          this.write(`\x1b[${height}A`);
+          draw();
+        } else if (key.name === 'return' || key.name === 'enter') finish(at);
+        else if (key.name === 'escape' || (key.ctrl && (key.name === 'c' || key.name === 'd'))) finish();
+      };
+      input.on('keypress', press);
+      // The input may end while the list is open.
+      this.waiting = { resolve: () => finish() };
+    });
+  }
+
   private async approve(approval: Approval): Promise<void> {
     // Anything typed earlier was not an answer to this question.
     this.lines.length = 0;
@@ -193,11 +236,15 @@ export class Client {
 
   private async send(text: string): Promise<void> {
     const done = new Promise<void>((resolve) => (this.idle = resolve));
+    const before = this.session.spent ?? { input: 0, output: 0 };
     try {
       await this.core.runner.send(this.session.id, text, []);
       await done;
       const model = await this.core.runner.model();
       this.line(this.dim(`${contextUsed(this.session.usedTokens, await this.core.runner.window(model))} · ${plain(model.split('/').pop()!)}`));
+      const { spent } = this.session;
+      const count = (n: number) => n.toLocaleString('en');
+      if (spent) this.line(this.dim(`Tokens: ${count(spent.input - before.input)} input, ${count(spent.output - before.output)} output. This session: ${count(spent.input)} input, ${count(spent.output)} output`));
     } catch (error) {
       this.line(this.style(31, plain((error as Error).message)));
     } finally {
@@ -216,7 +263,7 @@ export class Client {
       this.core.runner.stop(this.session.id);
       this.answer(null);
     });
-    this.line(`${this.style(1, 'SEA-LION')} in ${plain(this.root)}`);
+    this.line(`${this.style(1, 'SEA-LION')} v${__APP_VERSION__} in ${plain(this.root)}`);
     this.line(this.dim('/help for commands, Ctrl+C to stop, /exit to leave'));
     const { sandbox } = this.core;
     const contained = await sandbox.status();
@@ -352,14 +399,17 @@ export class Client {
       case '/model':
         try {
           const models = (await runner.models()).map((m) => m.id).filter(canChat);
-          if (argument) {
+          const current = await runner.model();
+          if (!argument && this.terminal.tty && models.length) {
+            const names = models.map((m) => `${plain(m).replace(/\s+/g, ' ')}${m === current ? ' (current)' : ''}`);
+            const chosen = await this.pick('Choose a model: up and down to move, Enter to select, Esc to cancel', names, models.indexOf(current));
+            if (chosen !== undefined && models[chosen] !== current) await settings.save({ model: models[chosen] });
+          } else if (argument) {
             const choice = argument === 'auto' ? argument : (models[Number(argument) - 1] ?? models.find((m) => m === argument || m.split('/').pop() === argument));
             if (!choice) throw new Error(`There is no model "${argument}".`);
             await settings.save({ model: choice });
-          }
-          const current = await runner.model();
-          if (!argument) models.forEach((m, i) => this.line(`${String(i + 1).padStart(3)}  ${plain(m)}${m === current ? ' (current)' : ''}`));
-          this.line(`Model: ${plain(current)}`);
+          } else models.forEach((m, i) => this.line(`${String(i + 1).padStart(3)}  ${plain(m)}${m === current ? ' (current)' : ''}`));
+          this.line(`Model: ${plain(await runner.model())}`);
         } catch (error) {
           this.line(plain((error as Error).message));
         }

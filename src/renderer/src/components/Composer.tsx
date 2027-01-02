@@ -1,6 +1,6 @@
 import { ArrowUp, Brain, Paperclip, Square, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CHAT_MODES, EFFORT_NAMES, MODE_NAMES, type Attachment, type CommandInfo, type Effort, type Mode } from '../../../shared/types.ts';
+import { CHAT_MODES, EFFORT_NAMES, MODE_NAMES, type Attachment, type CommandInfo, type Effort, type Mode, type ModelInfo } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
 import { attempt, get, goHome, openProject, refreshModels, sendPrompt, set, setMode, toast, useApp } from '../state.ts';
 import { stopCurrent } from './SessionView.tsx';
@@ -16,6 +16,26 @@ const MODE_HELP: Record<Mode, string> = {
 const setEffort = (effort: Effort) => api.saveSettings({ effort }).then((settings) => set({ settings }));
 const IMAGE = /^image\/(png|jpeg|webp|gif)$/;
 
+const switchModel = (model: string) => api.saveSettings({ model }).then((settings) => set({ settings }));
+
+/** The models to choose from. The first entry finds the 397B model by itself. */
+function modelChoices(listed: ModelInfo[], current: string): { id: string; name: string }[] {
+  const flagships = listed.filter((m) => /sea-lion-v5-397b/i.test(m.id));
+  // The first entry already stands for the flagship, unless there are several builds to choose from.
+  const others = listed.filter((m) => flagships.length > 1 || !flagships.includes(m));
+  const ids = new Set([...others.map((m) => m.id), ...(current === 'auto' ? [] : [current])]);
+  return [{ id: 'auto', name: 'SEA-LION v5 397B' }, ...[...ids].map((id) => ({ id, name: id.split('/').pop()! }))];
+}
+
+async function pickModel(): Promise<Suggestion[]> {
+  if (!get().models.length) await refreshModels();
+  const current = get().settings!.model;
+  return modelChoices(get().models, current).map(({ id, name }) => ({
+    label: name, description: id === current ? 'In use' : '', insert: '', current: id === current, run: () => switchModel(id),
+  }));
+}
+
+/** A command that returns suggestions offers them as a second list. */
 const BUILT_IN: (CommandInfo & { code?: boolean; run(): unknown })[] = [
   { name: 'clear', description: 'Start a new conversation', run: () => (get().session?.project ? openProject(get().session!.project) : goHome('chat')) },
   { name: 'compact', description: 'Summarise earlier messages to free up context', run: () => get().session && api.compact(get().session!.id) },
@@ -26,7 +46,7 @@ const BUILT_IN: (CommandInfo & { code?: boolean; run(): unknown })[] = [
   { name: 'memory', description: 'See and change what is remembered', run: () => set({ dialog: 'settings' }) },
   { name: 'diff', description: 'Show the files changed in this session', code: true, run: () => set({ panel: 'changes' }) },
   { name: 'export', description: 'Save this conversation as Markdown', run: () => get().session && api.exportSession(get().session!.id) },
-  { name: 'model', description: 'Choose a model', run: () => document.querySelector<HTMLSelectElement>('#model')?.focus() },
+  { name: 'model', description: 'Choose a model', run: pickModel },
   { name: 'plugins', description: 'Manage plugins', run: () => set({ dialog: 'settings' }) },
   { name: 'mcp', description: 'Manage MCP servers', run: () => set({ dialog: 'settings' }) },
   { name: 'help', description: 'Show commands and shortcuts', run: () => set({ dialog: 'help' }) },
@@ -58,6 +78,8 @@ interface Suggestion {
   description?: string;
   insert: string;
   run?(): unknown;
+  /** The choice in use, where a list of choices starts. */
+  current?: boolean;
 }
 
 export function Composer() {
@@ -85,6 +107,10 @@ export function Composer() {
     element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
   }, [text]);
   useEffect(() => box.current?.focus(), []);
+  useEffect(() => {
+    // Not returned: scrollIntoView gives back a promise, which React would call as a cleanup.
+    void document.getElementById(`suggestion-${selected}`)?.scrollIntoView({ block: 'nearest' });
+  }, [selected, suggestions]);
 
   async function suggest(value: string, caret: number): Promise<void> {
     const ticket = ++request.current;
@@ -111,10 +137,15 @@ export function Composer() {
 
   function accept(suggestion: Suggestion): void {
     setSuggestions([]);
-    request.current++;
+    const ticket = ++request.current;
     if (suggestion.run) {
       set({ draft: '' });
-      void attempt(Promise.resolve().then(() => suggestion.run!()).then(() => {}));
+      void attempt(Promise.resolve().then(() => suggestion.run!()).then((next) => {
+        if (!Array.isArray(next) || ticket !== request.current) return;
+        setSuggestions(next);
+        setSelected(Math.max(0, next.findIndex((s: Suggestion) => s.current)));
+        box.current?.focus();
+      }));
       return;
     }
     const { start, end } = token.current;
@@ -174,10 +205,6 @@ export function Composer() {
   }
 
   const listed = useApp((s) => s.models);
-  const flagships = listed.filter((m) => /sea-lion-v5-397b/i.test(m.id));
-  // The first entry already stands for the flagship, unless there are several builds to choose from.
-  const others = listed.filter((m) => flagships.length > 1 || !flagships.includes(m));
-  const models = [...new Set([...others.map((m) => m.id), ...(settings.model === 'auto' ? [] : [settings.model])])];
   return (
     <div
       className="composer" data-over={over}
@@ -188,7 +215,7 @@ export function Composer() {
       {suggestions.length > 0 && (
         <ul className="suggestions" role="listbox" id="suggestions">
           {suggestions.map((s, i) => (
-            <li key={s.label} id={`suggestion-${i}`} role="option" aria-selected={i === selected} onPointerDown={(e) => { e.preventDefault(); accept(s); }}>
+            <li key={`${i} ${s.label}`} id={`suggestion-${i}`} role="option" aria-selected={i === selected} onPointerDown={(e) => { e.preventDefault(); accept(s); }}>
               <strong>{s.label}</strong> <span>{s.description}</span>
             </li>
           ))}
@@ -229,10 +256,9 @@ export function Composer() {
         <select
           id="model" className="model" aria-label="Model" title={`Model: ${settings.model === 'auto' ? 'SEA-LION v5 397B, found automatically' : settings.model}`} value={settings.model}
           onFocus={() => { if (!listed.length) void refreshModels(); }}
-          onChange={(e) => void attempt(api.saveSettings({ model: e.target.value }).then((next) => set({ settings: next })))}
+          onChange={(e) => void attempt(switchModel(e.target.value))}
         >
-          <option value="auto">SEA-LION v5 397B</option>
-          {models.map((id) => <option key={id} value={id}>{id.split('/').pop()}</option>)}
+          {modelChoices(listed, settings.model).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
         {busy && !text.trim()
           ? <button className="send" onClick={stopCurrent} aria-label="Stop"><Square size={14} fill="currentColor" /></button>

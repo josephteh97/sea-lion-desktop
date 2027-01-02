@@ -1,7 +1,7 @@
 // Installs the pip package of the terminal agent into an empty environment and uses it. Run with `npm run test:pip`.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -43,13 +43,28 @@ try {
   const file = path.join(temp, 'data/settings.json');
   const saved = JSON.parse(await readFile(file, 'utf8'));
   saved.settings.baseUrl = api.baseUrl;
-  await (await import('node:fs/promises')).writeFile(file, JSON.stringify(saved));
+  await writeFile(file, JSON.stringify(saved));
   const made = await cli(['-p', 'make a file', '--mode', 'edits']);
   assert.deepEqual([made.code, made.output.trim()], [0, 'Created it.']);
   assert.equal(await readFile(path.join(project, 'made.txt'), 'utf8'), 'by cli');
 
   // Leaving right after a request once crashed Node on Windows, though not every time.
   for (let i = 0; i < 8; i++) assert.deepEqual(await cli(['-p', 'again', '--mode', 'edits']).then((r) => [r.code, r.output.trim()]), [0, 'Created it.']);
+
+  // PTY_PYTHON names a Python with pywinpty, for running this on Windows.
+  if (!windows || process.env.PTY_PYTHON) {
+    const names = await startFakeApi([], ['first/Alpha', 'second/Beta', 'third/Gamma']);
+    const before = await readFile(file, 'utf8');
+    const listed = JSON.parse(before);
+    Object.assign(listed.settings, { baseUrl: names.baseUrl, model: 'first/Alpha' });
+    await writeFile(file, JSON.stringify(listed));
+    const command = windows ? `${entry}.exe` : entry;
+    const { stdout } = await run(process.env.PTY_PYTHON ?? 'python3', [path.resolve('tests/e2e/terminal.py'), command, project], { env, timeout: 120_000 })
+      .finally(() => names.close());
+    console.log(stdout.trim());
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).settings.model, 'second/Beta');
+    await writeFile(file, before);
+  }
 
   const server = spawn(entry, ['serve', '--port', '0'], { cwd: project, env });
   const link = await new Promise((resolve, reject) => {

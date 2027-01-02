@@ -1,7 +1,7 @@
 {
   "name": "sea-lion-desktop",
   "productName": "SEA-LION Desktop",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Desktop chat and coding agent powered by Qwen-SEA-LION-v5-397B",
   "private": true,
   "license": "MIT",

@@ -14,6 +14,9 @@ export interface Reply {
   message?: string;
 }
 
+/** Twenty tokens written, the rest read. */
+const usage = (total: number) => ({ prompt_tokens: total - 20, completion_tokens: 20, total_tokens: total });
+
 export interface FakeApi {
   baseUrl: string;
   requests: any[];
@@ -55,7 +58,7 @@ export async function startFakeApi(
       send({ tool_calls: [{ index: i, function: { arguments: args.slice(middle) } }] });
     });
     send({}, reply.tools ? 'tool_calls' : 'stop');
-    response.write(`data: ${JSON.stringify({ choices: [], usage: { total_tokens: reply.tokens ?? 100 } })}\n\n`);
+    response.write(`data: ${JSON.stringify({ choices: [], usage: usage(reply.tokens ?? 100) })}\n\n`);
     response.end('data: [DONE]\n\n');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

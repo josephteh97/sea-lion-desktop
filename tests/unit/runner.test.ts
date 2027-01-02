@@ -48,9 +48,10 @@ describe('Runner', () => {
     await t.say('two');
     expect(t.api.requests.map((r) => [r.model, r.max_completion_tokens])).toEqual([['x/Qwen-SEA-LION-v5-397B-A17B-Plus', 32_768], ['x/Small', 8_000]]);
     expect(t.session.messages.at(-1)).toMatchObject({ model: 'x/Small' });
+    expect(t.session.spent).toEqual({ input: 160, output: 40 });
     expect(await t.runner.window('x/Small')).toBe(16_000);
-    expect(contextUsed(80, 16_000)).toBe('<1% of context window');
-    expect(contextUsed(4_000, 16_000)).toBe('25% of context window');
+    expect(contextUsed(80, 16_000)).toBe('<1% of context used');
+    expect(contextUsed(4_000, 16_000)).toBe('25% of context used');
   });
 
   it('asks before an edit and shows the diff', async () => {

@@ -75,6 +75,14 @@ export interface Session {
   todos: Todo[];
   compaction?: { summary: string; throughId: string };
   usedTokens: number;
+  /** Everything the server has reported for this conversation, over all requests. */
+  spent?: Spent;
+}
+
+/** Tokens the model read and wrote. */
+export interface Spent {
+  input: number;
+  output: number;
 }
 
 export type SessionSummary = Pick<Session, 'id' | 'kind' | 'title' | 'pinned' | 'updatedAt' | 'project'>;
@@ -85,11 +93,11 @@ export interface ModelInfo {
   window?: number;
 }
 /** Guards, embeddings and the like share the list with models that can hold a conversation. */
-export const canChat = (id: string) => !/guard|embed|rerank|specdecoder|whisper/i.test(id);
+export const canChat = (id: string) => !/guard|embed|rerank|specdecoder|whisper|(^|\/)(bge|gte|e5)-/i.test(id);
 /** How full the context window is, for people. */
 export function contextUsed(tokens: number, window: number): string {
   const percent = (tokens / window) * 100;
-  return `${percent > 0 && percent < 1 ? '<1' : Math.min(100, Math.round(percent))}% of context window`;
+  return `${percent > 0 && percent < 1 ? '<1' : Math.min(100, Math.round(percent))}% of context used`;
 }
 
 export interface MemoryEntry {
@@ -243,7 +251,7 @@ export type RunState = 'idle' | 'running' | 'waiting';
 
 export type AppEvent =
   | { type: 'session'; session: SessionSummary }
-  | { type: 'meta'; sessionId: string; mode: Mode; todos: Todo[]; usedTokens: number; compacted: boolean }
+  | { type: 'meta'; sessionId: string; mode: Mode; todos: Todo[]; usedTokens: number; spent?: Spent; compacted: boolean }
   | { type: 'message'; sessionId: string; message: Message }
   | { type: 'state'; sessionId: string; state: RunState; detail?: string }
   | { type: 'approval'; approval: Approval }

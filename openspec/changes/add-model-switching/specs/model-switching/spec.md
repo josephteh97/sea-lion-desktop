@@ -16,3 +16,14 @@ The app and the terminal agent SHALL list the chat models the key can use, and a
 #### Scenario: Model without tools
 - **WHEN** a chat uses a model that rejects tools
 - **THEN** it still answers
+
+#### Scenario: Choose with the keyboard
+- **WHEN** the user enters `/model` in the app or an interactive terminal
+- **THEN** a list of model names opens, the arrow keys move through it, Enter selects and Escape cancels
+
+### Requirement: Version
+The app and the interactive terminal agent SHALL show their version.
+
+#### Scenario: Start
+- **WHEN** either one opens
+- **THEN** its version is visible

@@ -1,6 +1,6 @@
 import { ArrowDown, FileDiff, FolderOpen, FolderTree } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { contextUsed } from '../../../shared/types.ts';
+import { contextUsed, type Spent } from '../../../shared/types.ts';
 import { api } from '../bridge.ts';
 import { attempt, contextWindow, get, openProject, sendPrompt, set, setMode, useApp, type Panel } from '../state.ts';
 import { ApprovalCard } from './Approval.tsx';
@@ -57,6 +57,32 @@ function CodeHome() {
   );
 }
 
+/** A ring that fills as the conversation grows. Pointing at it, or tapping it, shows the numbers. */
+function ContextMeter({ used, spent, window }: { used: number; spent?: Spent; window: number }) {
+  const label = contextUsed(used, window);
+  const percent = Math.min(100, (used / window) * 100);
+  return (
+    <button type="button" className="context" aria-label={label} aria-describedby="context-detail">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+        <circle cx="11" cy="11" r="8" />
+        <circle className="used" cx="11" cy="11" r="8" pathLength="100" strokeDasharray={`${percent} 100`} transform="rotate(-90 11 11)" />
+      </svg>
+      <span className="context-card">
+        <strong>{label}</strong>
+        <span className="bar"><span style={{ width: `${percent}%` }} /></span>
+        <span id="context-detail">About {used.toLocaleString()} of {window.toLocaleString()} tokens. Earlier messages are summarised at 75%.</span>
+        {spent && (
+          <span className="spent">
+            <strong>Tokens used in total</strong>
+            <span>Input (read by the model)</span> <b>{spent.input.toLocaleString()}</b>
+            <span>Output (written by the model)</span> <b>{spent.output.toLocaleString()}</b>
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
 function Header() {
   const session = useApp((s) => s.session)!;
   const panel = useApp((s) => s.panel);
@@ -68,10 +94,7 @@ function Header() {
         <strong>{session.title}</strong>
         {session.project && <span title={session.project}>{session.project}</span>}
       </div>
-      <span className="context" title={`About ${session.usedTokens.toLocaleString()} of ${window.toLocaleString()} tokens. Earlier messages are summarised at 75%.`}>
-        <progress max={window} value={Math.min(session.usedTokens, window)} aria-hidden="true" />
-        {contextUsed(session.usedTokens, window)}
-      </span>
+      <ContextMeter used={session.usedTokens} spent={session.spent} window={window} />
       {session.kind === 'code' && (
         <div className="toolbar">
           <button aria-pressed={panel === 'files'} onClick={() => toggle('files')}><FolderTree size={15} /> Files</button>

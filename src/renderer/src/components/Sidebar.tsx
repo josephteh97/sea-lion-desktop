@@ -91,7 +91,7 @@ export function Sidebar() {
   };
   return (
     <nav className="sidebar" aria-label="Main">
-      <div className="brand"><Mark /> SEA-LION</div>
+      <div className="brand"><Mark /> SEA-LION <span>v{__APP_VERSION__}</span></div>
       <div className="views">
         <button aria-current={view === 'chat'} onClick={() => go('chat')}><MessageSquare size={16} /> Chat</button>
         <button aria-current={view === 'code'} onClick={() => go('code')}><Code size={16} /> Code</button>

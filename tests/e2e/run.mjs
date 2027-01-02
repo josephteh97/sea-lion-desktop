@@ -6,6 +6,7 @@ import path from 'node:path';
 import { _electron as electron } from 'playwright';
 import { startFakeApi } from '../fake-api.ts';
 
+const { version } = JSON.parse(await readFile('package.json', 'utf8'));
 const shots = path.resolve('test-results');
 const temp = await mkdtemp(path.join(os.tmpdir(), 'sealion-e2e-'));
 const project = path.join(temp, 'demo project');
@@ -28,7 +29,7 @@ const api = await startFakeApi((body) => {
   if (text.includes('Go ahead with the plan')) return { text: 'The ferry is booked.' };
   if (text.includes('Remember that')) return { tools: [{ name: 'Remember', args: { text: 'Lives in Medan' } }] };
   return { text: 'Halo! Ada yang bisa saya bantu?' };
-}, ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus', { id: 'aisingapore/Gemma-SEA-LION-v4-27B-IT', max_model_len: 1000 }, 'aisingapore/SEA-Guard'], (body) => {
+}, ['aisingapore/Qwen-SEA-LION-v5-397B-A17B-Plus', { id: 'aisingapore/Gemma-SEA-LION-v4-27B-IT', max_model_len: 1000 }, 'aisingapore/SEA-Guard', 'BAAI/bge-m3'], (body) => {
   const text = body.messages[1].content;
   return text.includes('Make a page') ? 'City Table Page' : text.includes('telefon') ? 'Sapaan Telefon' : text.includes('trip') ? 'Island Trip Plan' : 'Other Topic';
 });
@@ -61,6 +62,7 @@ const box = () => page.getByRole('textbox', { name: 'Message' });
 let failed = false;
 try {
   await step('the interface has no access to Node', async () => {
+    await page.getByText(`v${version}`, { exact: true }).waitFor();
     await page.getByRole('heading', { name: 'What can I help with?' }).waitFor();
     assert.deepEqual(await page.evaluate(() => [typeof window.require, typeof window.process, Object.keys(window.bridge).sort()]), ['undefined', 'undefined', ['call', 'onEvent', 'platform']]);
     await shot('1-welcome');
@@ -100,6 +102,9 @@ try {
     assert.equal(await inner.title(), 'blocked');
     assert.deepEqual(await inner.evaluate(() => [typeof window.bridge, typeof window.RTCPeerConnection, document.compatMode]), ['undefined', 'undefined', 'CSS1Compat']);
     assert.equal(await inner.evaluate(() => { try { return typeof parent.document; } catch { return 'denied'; } }), 'denied');
+    // The panel must not cover the end of the message box.
+    const edge = (selector) => page.locator(selector).evaluate((e) => e.getBoundingClientRect());
+    assert((await edge('.composer .send')).right < (await edge('.panel')).left, 'the panel covers the Send button');
     await shot('3-chat');
   });
 
@@ -126,18 +131,40 @@ try {
 
   await step('the context in use is shown, and models can be switched', async () => {
     assert.equal(await page.getByRole('button', { name: 'Terminal' }).count(), 0);
-    await page.getByText('<1% of context window').waitFor();
+    await page.getByRole('button', { name: '<1% of context used' }).waitFor();
     const model = page.getByLabel('Model', { exact: true });
     assert.deepEqual(await model.locator('option').allInnerTexts(), ['SEA-LION v5 397B', 'Gemma-SEA-LION-v4-27B-IT']);
     await model.selectOption({ label: 'Gemma-SEA-LION-v4-27B-IT' });
-    await page.getByText('10% of context window').waitFor();
+    const meter = page.getByRole('button', { name: '10% of context used' });
+    const card = page.locator('.context-card');
+    await meter.waitFor();
+    assert.equal(await card.isVisible(), false);
+    await meter.hover();
+    await card.getByText('10% of context used').waitFor();
+    const share = await card.locator('.bar').evaluate((bar) => bar.firstElementChild.offsetWidth / bar.offsetWidth);
+    assert(Math.abs(share - 0.1) < 0.02, `the bar must be a tenth full, not ${share}`);
+    // Two answers and one automatic name.
+    assert.deepEqual(await card.locator('.spent b').allInnerTexts(), ['240', '60']);
+    await shot('3e-context');
+    await box().hover();
     await page.getByLabel('Mode', { exact: true }).selectOption('ask');
     await box().fill('Halo');
     await box().press('Enter');
     await page.getByText('Ada yang bisa saya bantu?').waitFor();
     assert.equal(api.requests.findLast((r) => !/^You name/.test(r.messages[0].content)).model, 'aisingapore/Gemma-SEA-LION-v4-27B-IT');
     await shot('3d-models');
-    await model.selectOption('auto');
+    await box().fill('/model');
+    await page.getByRole('option', { name: '/model' }).waitFor();
+    await box().press('Enter');
+    const inUse = page.getByRole('option', { name: 'Gemma-SEA-LION-v4-27B-IT' });
+    await inUse.and(page.locator('[aria-selected=true]')).waitFor();
+    assert.equal(await page.getByRole('option').and(page.locator('.suggestions li')).count(), 2);
+    await shot('3f-model-list');
+    await box().press('ArrowUp');
+    await box().press('Enter');
+    await page.waitForFunction(() => document.querySelector('#model').value === 'auto');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.equal(await box().inputValue(), '');
   });
 
   await step('memories are saved, shown and edited', async () => {
